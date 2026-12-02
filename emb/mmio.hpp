@@ -3,379 +3,421 @@
 #include <emb/meta.hpp>
 
 #include <bit>
+#include <cassert>
 #include <concepts>
 #include <cstdint>
+#include <cstdlib>
+#include <initializer_list>
 #include <type_traits>
 #include <utility>
 
-namespace emb {
-namespace mmio {
+namespace emb::mmio {
 
-// The concept `some_register<Reg>` is satisfied if and only if `Reg` is a
+// The concept `register_value<T>` is satisfied if and only if `T` is
+// `std::uint8_t`, `std::uint16_t`, `std::uint32_t` or `std::uint64_t`,
+// without cv-qualification.
+template<typename T>
+concept register_value = emb::
+    same_as_any<T, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t>;
+
+// The concept `field_value<T>` is satisfied if and only if `T` is an integral
+// type or a scoped enumeration type.
+template<typename T>
+concept field_value = std::integral<T> || std::is_scoped_enum_v<T>;
+
+// The concept `device_register<T>` is satisfied if and only if `T` is a
 // register type, i.e. `std::uint8_t`, `std::uint16_t`, `std::uint32_t` or
 // `std::uint64_t`, possibly cv-qualified. Other types of the same width are
 // not register types. An object of a register type is a register.
-template<typename Reg>
-concept some_register = emb::same_as_any<std::remove_cv_t<Reg>,
-                                         std::uint8_t,
-                                         std::uint16_t,
-                                         std::uint32_t,
-                                         std::uint64_t>;
+template<typename T>
+concept device_register = register_value<std::remove_cv_t<T>>;
 
-// The concept `some_writable_register<Reg>` is satisfied if and only if `Reg`
-// satisfies `some_register` and is not const-qualified.
-template<typename Reg>
-concept some_writable_register = some_register<Reg> && !std::is_const_v<Reg>;
+// Unqualified value type of a register of type `Reg`.
+template<device_register Reg>
+using register_value_t = std::remove_cv_t<Reg>;
 
-// Type of a mask for a register of type `Reg`, i.e. of a value whose set bits
-// select the bits of the register that an operation acts on.
+// The concept `writable_register<Reg>` is satisfied if and only if `Reg`
+// satisfies `device_register` and is not const-qualified.
 template<typename Reg>
-using mask_type = std::remove_cv_t<Reg>;
+concept writable_register = device_register<Reg> && !std::is_const_v<Reg>;
 
-// Type of the value of a field of a register of type `Reg`.
-template<typename Reg>
-using value_type = std::remove_cv_t<Reg>;
+// The class `unchecked_t` tags constructors that accept run-time arguments
+// subject to the same validity requirements as their compile-time counterparts.
+// These constructors assert their preconditions, which still apply when
+// `NDEBUG` disables assertions.
+struct unchecked_t {
+  explicit constexpr unchecked_t() = default;
+};
+
+// The `unchecked_t` tag for constructing a mask or an update from arguments
+// known to be valid.
+inline constexpr unchecked_t unchecked{};
 
 namespace detail {
 
-// Checks whether the set bits of `mask` are contiguous. The behavior is
-// undefined if `mask` is zero.
-template<std::unsigned_integral M>
-constexpr bool is_contiguous_mask(M mask)
+constexpr auto to_integer(field_value auto value)
 {
-  M const x = static_cast<M>(mask >> std::countr_zero(mask));
-  return (x & (x + M{1})) == M{0};
+  if constexpr (std::is_scoped_enum_v<decltype(value)>)
+    return std::to_underlying(value);
+  else
+    return value;
 }
+
+// The class template `basic_mask` stores a nonzero mask of type `T` whose set
+// bits select register bits and whose value satisfies `Validator`.
+template<register_value T, auto Validator>
+class basic_mask {
+public:
+  // Register value type in which the mask is represented.
+  using value_type = T;
+
+  // Constructs a mask from `mask` at compile time. Constant evaluation fails
+  // unless `valid(mask)` is `true`.
+  consteval basic_mask(std::integral auto mask) : value_(static_cast<T>(mask))
+  {
+    if (!valid(mask)) std::abort();
+  }
+
+  // Constructs a mask from `mask` without requiring a constant expression.
+  // Requires `valid(mask)`.
+  constexpr basic_mask(unchecked_t, std::integral auto mask)
+      : value_(static_cast<T>(mask))
+  {
+    assert(valid(mask));
+  }
+
+  // Returns the mask with its bits in their register positions.
+  constexpr value_type value() const
+  {
+    return value_;
+  }
+
+  // Checks whether `mask` is positive, is representable in `T`, and satisfies
+  // `Validator` after conversion to `T`.
+  static constexpr bool valid(std::integral auto mask)
+  {
+    return mask > 0
+        && std::in_range<T>(+mask)
+        && Validator(static_cast<T>(mask));
+  }
+private:
+  T value_;
+};
+
+inline constexpr auto any_mask = [](auto) { return true; };
+
+inline constexpr auto contiguous_mask = [](auto mask) {
+  auto const x = mask >> std::countr_zero(mask);
+  using M = decltype(x);
+  return (x & (x + M{1})) == M{0};
+};
+
+inline constexpr auto single_bit_mask = [](auto mask) {
+  return std::has_single_bit(mask);
+};
 
 } // namespace detail
 
-// The concept `valid_mask<Mask>` is satisfied if and only if `Mask` is a
-// positive value of type `unsigned char`, `unsigned short`, `unsigned int`,
-// `unsigned long` or `unsigned long long`.
-template<auto Mask>
-concept valid_mask = emb::same_as_any<decltype(Mask),
-                                      unsigned char,
-                                      unsigned short,
-                                      unsigned int,
-                                      unsigned long,
-                                      unsigned long long>
-                  && (Mask > 0);
+// Nonzero mask selecting any combination of bits in a register of value
+// type `T`.
+template<register_value T>
+using mask = detail::basic_mask<T, detail::any_mask>;
 
-// The concept `field_mask<Mask>` is satisfied if and only if `Mask` satisfies
-// `valid_mask` and its set bits are contiguous. Such a mask selects a field,
-// whose value is its bits shifted down to bit 0.
-template<auto Mask>
-concept field_mask = valid_mask<Mask> && detail::is_contiguous_mask(Mask);
+// Nonzero mask selecting a contiguous field in a register of value type `T`.
+template<register_value T>
+using field_mask = detail::basic_mask<T, detail::contiguous_mask>;
 
-// The concept `mask_for<Mask, Reg>` is satisfied if and only if `Reg`
-// satisfies `some_register`, `Mask` satisfies `valid_mask`, and the value of
-// `Mask` fits in `Reg`, even if the type of `Mask` is wider than `Reg`.
-template<auto Mask, typename Reg>
-concept mask_for = some_register<Reg>
-                && valid_mask<Mask>
-                && std::in_range<std::remove_cv_t<Reg>>(Mask);
+// Mask selecting exactly one bit in a register of value type `T`.
+template<register_value T>
+using flag_mask = detail::basic_mask<T, detail::single_bit_mask>;
 
-// The concept `field_mask_for<Mask, Reg>` is satisfied if and only if both
-// `mask_for<Mask, Reg>` and `field_mask<Mask>` are satisfied, i.e. `Mask`
-// selects a field of a register of type `Reg`.
-template<auto Mask, typename Reg>
-concept field_mask_for = mask_for<Mask, Reg> && field_mask<Mask>;
+// The class template `field_update` holds a field mask and a value that fits
+// in that field, shifted into position for writing to a register.
+template<register_value T>
+class field_update {
+public:
+  // Register value type in which the mask and encoded value are represented.
+  using value_type = T;
 
-// The concept `flag_mask_for<Mask, Reg>` is satisfied if and only if
-// `mask_for<Mask, Reg>` is satisfied and `Mask` has exactly one bit set. Such a
-// mask selects a flag, i.e. a field of one bit.
-template<auto Mask, typename Reg>
-concept flag_mask_for =
-    mask_for<Mask, Reg>
-    && std::has_single_bit(static_cast<std::remove_cv_t<Reg>>(Mask));
-
-namespace runtime {
-
-// Returns the value of the field of `reg` selected by `mask`. Reads `reg` once.
-// If `mask` is not contiguous, returns the bits of `reg` selected by `mask`
-// shifted right by the index of the lowest set bit of `mask`, with zeros in
-// the gaps. If `mask` is zero, the behavior is undefined for a 32- or 64-bit
-// register, and the result is zero for an 8- or 16-bit one.
-template<some_register Reg>
-[[nodiscard]] value_type<Reg> read(Reg const& reg, mask_type<Reg> mask)
-{
-  using U = std::remove_cv_t<Reg>;
-  return static_cast<U>((reg & mask) >> std::countr_zero(mask));
-}
-
-// Writes the low bits of `value` to the field of `reg` selected by `mask`.
-// Reads `reg` once and writes it once, not atomically: a change made in between
-// is overwritten. A flag outside `mask` that reads as 1 is cleared if writing 1
-// clears it. If `mask` is not contiguous, writes `value` shifted left by the
-// index of the lowest set bit of `mask` to the bits selected by `mask`; bits of
-// `value` that fall into the gaps are discarded. If `mask` is zero, the
-// behavior is undefined for a 32- or 64-bit register, and an 8- or 16-bit one
-// is written back as read.
-template<some_writable_register Reg>
-void write(Reg& reg, mask_type<Reg> mask, value_type<Reg> value)
-{
-  using U = std::remove_cv_t<Reg>;
-  reg = static_cast<U>((reg & ~mask)
-                       | ((value << std::countr_zero(mask)) & mask));
-}
-
-// Sets the bits of `reg` selected by `mask`. Reads `reg` once and writes it
-// once, not atomically: a change made in between is overwritten. A flag outside
-// `mask` that reads as 1 is cleared if writing 1 clears it. `mask` may be zero.
-template<some_writable_register Reg>
-void set(Reg& reg, mask_type<Reg> mask)
-{
-  using U = std::remove_cv_t<Reg>;
-  reg = static_cast<U>(reg | mask);
-}
-
-// Clears the bits of `reg` selected by `mask`. Reads `reg` once and writes it
-// once, not atomically: a change made in between is overwritten. A flag outside
-// `mask` that reads as 1 is cleared if writing 1 clears it. `mask` may be zero.
-template<some_writable_register Reg>
-void clear(Reg& reg, mask_type<Reg> mask)
-{
-  using U = std::remove_cv_t<Reg>;
-  reg = static_cast<U>(reg & ~mask);
-}
-
-// Inverts the bits of `reg` selected by `mask`. Reads `reg` once and writes it
-// once, not atomically: a change made in between is overwritten. A flag outside
-// `mask` that reads as 1 is cleared if writing 1 clears it. `mask` may be zero.
-template<some_writable_register Reg>
-void toggle(Reg& reg, mask_type<Reg> mask)
-{
-  using U = std::remove_cv_t<Reg>;
-  reg = static_cast<U>(reg ^ mask);
-}
-
-// Checks whether any of the bits of `reg` selected by `mask` are set. Reads
-// `reg` once. Returns `false` if `mask` is zero.
-template<some_register Reg>
-[[nodiscard]] bool test_any(Reg const& reg, mask_type<Reg> mask)
-{
-  return (reg & mask) != 0;
-}
-
-// Checks whether all of the bits of `reg` selected by `mask` are set. Reads
-// `reg` once. Returns `true` if `mask` is zero.
-template<some_register Reg>
-[[nodiscard]] bool test_all(Reg const& reg, mask_type<Reg> mask)
-{
-  return (reg & mask) == mask;
-}
-
-// Clears the flags of `reg` selected by `mask` if writing 1 clears them, and
-// writes 0 to the bits outside `mask`. Writes `reg` once without reading it.
-// `mask` may be zero.
-template<some_writable_register Reg>
-void clear_w1(Reg& reg, mask_type<Reg> mask)
-{
-  using U = std::remove_cv_t<Reg>;
-  reg = static_cast<U>(mask);
-}
-
-// Clears the flags of `reg` selected by `mask` if writing 0 clears them, and
-// writes 1 to the bits outside `mask`. Writes `reg` once without reading it.
-// `mask` may be zero.
-template<some_writable_register Reg>
-void clear_w0(Reg& reg, mask_type<Reg> mask)
-{
-  using U = std::remove_cv_t<Reg>;
-  reg = static_cast<U>(~mask);
-}
-
-// Sets the bits of `reg` selected by `mask` if `cond` is `true` and clears them
-// otherwise. Reads `reg` once and writes it once, not atomically: a change made
-// in between is overwritten. A flag outside `mask` that reads as 1 is cleared
-// if writing 1 clears it. `mask` may be zero.
-template<some_writable_register Reg>
-void set_or_clear(Reg& reg, mask_type<Reg> mask, bool cond)
-{
-  if (cond)
-    set(reg, mask);
-  else
-    clear(reg, mask);
-}
-
-} // namespace runtime
-
-// Returns the value of the field of `reg` selected by `Mask`. Reads `reg` once.
-template<auto Mask, some_register Reg>
-  requires field_mask_for<Mask, Reg>
-[[nodiscard]] value_type<Reg> read(Reg const& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  return runtime::read(reg, static_cast<U>(Mask));
-}
-
-// Writes the low bits of `value` to the field of `reg` selected by `Mask`.
-// Reads `reg` once and writes it once, not atomically: a change made in between
-// is overwritten. A flag outside `Mask` that reads as 1 is cleared if writing 1
-// clears it.
-template<auto Mask, some_writable_register Reg>
-  requires field_mask_for<Mask, Reg>
-void write(Reg& reg, value_type<Reg> value)
-{
-  using U = std::remove_cv_t<Reg>;
-  runtime::write(reg, static_cast<U>(Mask), value);
-}
-
-// Writes the low bits of the underlying value of `value` to the field of `reg`
-// selected by `Mask`. Reads `reg` once and writes it once, not atomically: a
-// change made in between is overwritten. A flag outside `Mask` that reads as 1
-// is cleared if writing 1 clears it.
-template<auto Mask, some_writable_register Reg, typename E>
-  requires(field_mask_for<Mask, Reg> && std::is_scoped_enum_v<E>)
-void write(Reg& reg, E value)
-{
-  write<Mask>(reg, static_cast<value_type<Reg>>(std::to_underlying(value)));
-}
-
-// Sets the bits of `reg` selected by `Mask`. Reads `reg` once and writes it
-// once, not atomically: a change made in between is overwritten. A flag outside
-// `Mask` that reads as 1 is cleared if writing 1 clears it.
-template<auto Mask, some_writable_register Reg>
-  requires mask_for<Mask, Reg>
-void set(Reg& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  runtime::set(reg, static_cast<U>(Mask));
-}
-
-// Clears the bits of `reg` selected by `Mask`. Reads `reg` once and writes it
-// once, not atomically: a change made in between is overwritten. A flag outside
-// `Mask` that reads as 1 is cleared if writing 1 clears it.
-template<auto Mask, some_writable_register Reg>
-  requires mask_for<Mask, Reg>
-void clear(Reg& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  runtime::clear(reg, static_cast<U>(Mask));
-}
-
-// Inverts the bits of `reg` selected by `Mask`. Reads `reg` once and writes it
-// once, not atomically: a change made in between is overwritten. A flag outside
-// `Mask` that reads as 1 is cleared if writing 1 clears it.
-template<auto Mask, some_writable_register Reg>
-  requires mask_for<Mask, Reg>
-void toggle(Reg& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  runtime::toggle(reg, static_cast<U>(Mask));
-}
-
-// Checks whether any of the bits of `reg` selected by `Mask` are set. Reads
-// `reg` once.
-template<auto Mask, some_register Reg>
-  requires mask_for<Mask, Reg>
-[[nodiscard]] bool test_any(Reg const& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  return runtime::test_any(reg, static_cast<U>(Mask));
-}
-
-// Checks whether all of the bits of `reg` selected by `Mask` are set. Reads
-// `reg` once.
-template<auto Mask, some_register Reg>
-  requires mask_for<Mask, Reg>
-[[nodiscard]] bool test_all(Reg const& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  return runtime::test_all(reg, static_cast<U>(Mask));
-}
-
-// Checks whether the flag of `reg` selected by `Mask` is set. Reads `reg` once.
-template<auto Mask, some_register Reg>
-  requires flag_mask_for<Mask, Reg>
-[[nodiscard]] bool test(Reg const& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  return runtime::test_any(reg, static_cast<U>(Mask));
-}
-
-// Clears the flags of `reg` selected by `Mask` if writing 1 clears them, and
-// writes 0 to the bits outside `Mask`. Writes `reg` once without reading it.
-template<auto Mask, some_writable_register Reg>
-  requires mask_for<Mask, Reg>
-void clear_w1(Reg& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  runtime::clear_w1(reg, static_cast<U>(Mask));
-}
-
-// Clears the flags of `reg` selected by `Mask` if writing 0 clears them, and
-// writes 1 to the bits outside `Mask`. Writes `reg` once without reading it.
-template<auto Mask, some_writable_register Reg>
-  requires mask_for<Mask, Reg>
-void clear_w0(Reg& reg)
-{
-  using U = std::remove_cv_t<Reg>;
-  runtime::clear_w0(reg, static_cast<U>(Mask));
-}
-
-// The class template `bits` holds a value for the field selected by `Mask`,
-// shifted into the field's position, for `modify` to write to a register. A
-// value that does not fit in the field is truncated to the width of the field;
-// a scoped enumeration value is converted to its underlying value first.
-template<auto Mask>
-  requires field_mask<Mask>
-struct bits {
-  using value_type = decltype(Mask);
-  static constexpr value_type mask = Mask;
-  static constexpr unsigned offset = std::countr_zero(mask);
-
-  value_type encoded;
-
-  constexpr explicit bits(value_type v)
-      : encoded(value_type((v << offset) & mask))
+  // Constructs an update for `mask` from the unshifted `value` at compile
+  // time. Constant evaluation fails unless `valid(mask, value)` is `true`.
+  consteval field_update(field_mask<T> mask, field_value auto value)
+      : mask_(mask.value())
   {
+    if (!valid(mask, value)) std::abort();
+    encoded_ = encode(mask, value);
   }
 
-  template<typename E>
-    requires std::is_scoped_enum_v<E>
-  constexpr explicit bits(E v)
-      : bits(static_cast<value_type>(std::to_underlying(v)))
+  // Constructs an update for `mask` from the unshifted `value` without
+  // requiring a constant expression. Requires `valid(mask, value)`.
+  constexpr field_update(unchecked_t,
+                         field_mask<T> mask,
+                         field_value auto value)
+      : mask_(mask.value())
   {
+    assert(valid(mask, value));
+    encoded_ = encode(mask, value);
+  }
+
+  // Returns the mask selecting the field to update.
+  constexpr value_type mask() const
+  {
+    return mask_;
+  }
+
+  // Returns the field value shifted to the lowest set bit of `mask()`, with
+  // zeros outside the field.
+  constexpr value_type encoded() const
+  {
+    return encoded_;
+  }
+
+  // Checks whether `value` is nonnegative and fits in the number of bits
+  // selected by `mask`. For a scoped enumeration, uses the underlying value.
+  static constexpr bool valid(field_mask<T> mask, field_value auto value)
+  {
+    auto const v = detail::to_integer(value);
+
+    return std::in_range<T>(+v)
+        && static_cast<T>(v)
+               <= (mask.value() >> std::countr_zero(mask.value()));
+  }
+private:
+  T mask_;
+  T encoded_;
+
+  static constexpr T encode(field_mask<T> mask, field_value auto value)
+  {
+    auto const v = static_cast<T>(detail::to_integer(value));
+    return static_cast<T>((v << std::countr_zero(mask.value())) & mask.value());
   }
 };
 
-// Writes the values held by `first` and `rest`, which are `bits` objects or
-// have the same members `mask` and `encoded`, to the fields of `reg` selected
-// by their masks. Reads `reg` once and writes it once, not atomically: a change
-// made in between is overwritten. A flag outside the masks that reads as 1 is
-// cleared if writing 1 clears it. The program is ill-formed if a mask does not
-// fit in `reg` or two masks overlap.
-template<some_writable_register Reg, typename First, typename... Rest>
-void modify(Reg& reg, First first, Rest... rest)
+// The class template `register_update` holds the combined mask and encoded
+// values of one or more non-overlapping fields of a register. Construction
+// from a list is linear in the number of fields and retains no references
+// to the list elements.
+template<register_value T>
+class register_update {
+public:
+  // Register value type in which the combined mask and values are represented.
+  using value_type = T;
+
+  // Combines `fields` into one update at compile time. Constant evaluation
+  // fails unless `valid(fields)` is `true`.
+  consteval register_update(std::initializer_list<field_update<T>> fields)
+  {
+    if (!valid(fields)) std::abort();
+    combine(fields);
+  }
+
+  // Combines `fields` into one update without requiring a constant expression.
+  // Requires `valid(fields)`.
+  constexpr register_update(unchecked_t,
+                            std::initializer_list<field_update<T>> fields)
+  {
+    assert(valid(fields));
+    combine(fields);
+  }
+
+  // Constructs an update with the mask and encoded value of `field`. For a
+  // run-time `field`, `register_update<T>(field)` selects this overload;
+  // `register_update<T>{field}` selects the `consteval` list constructor.
+  constexpr register_update(field_update<T> field)
+      : mask_(field.mask()), encoded_(field.encoded())
+  {
+  }
+
+  // Constructs a single-field update for `mask` from the unshifted `value` at
+  // compile time. Constant evaluation fails unless
+  // `field_update<T>::valid(mask, value)` is `true`.
+  consteval register_update(field_mask<T> mask, field_value auto value)
+      : register_update(field_update<T>{mask, value})
+  {
+  }
+
+  // Constructs a single-field update for `mask` from the unshifted `value`
+  // without requiring a constant expression. Requires
+  // `field_update<T>::valid(mask, value)`.
+  constexpr register_update(unchecked_t,
+                            field_mask<T> mask,
+                            field_value auto value)
+      : register_update(field_update<T>{unchecked, mask, value})
+  {
+  }
+
+  // Returns the bitwise OR of the field masks, selecting all bits to update.
+  constexpr value_type mask() const
+  {
+    return mask_;
+  }
+
+  // Returns the bitwise OR of the encoded field values, with zeros outside
+  // `mask()`.
+  constexpr value_type encoded() const
+  {
+    return encoded_;
+  }
+
+  // Checks whether `fields` is nonempty and no two field masks have a set bit
+  // in common. Stops at the first overlap.
+  static constexpr bool valid(std::initializer_list<field_update<T>> fields)
+  {
+    if (fields.size() == 0) return false;
+
+    T used{};
+
+    for (auto const& field : fields) {
+      if ((used & field.mask()) != 0) return false;
+      used |= field.mask();
+    }
+
+    return true;
+  }
+
+private:
+  T mask_{};
+  T encoded_{};
+
+  constexpr void combine(std::initializer_list<field_update<T>> fields)
+  {
+    for (auto const& field : fields) {
+      mask_ |= field.mask();
+      encoded_ |= field.encoded();
+    }
+  }
+};
+
+// The class template `register_snapshot` holds a saved value and a reference to
+// a writable register. Modifiers return new snapshots of the same register
+// without accessing the register or changing `*this`. Only `write()` writes the
+// saved value back. The register must still be alive when `write()` is called.
+template<writable_register Reg>
+class [[nodiscard]] register_snapshot {
+public:
+  // Unqualified value type of the register.
+  using value_type = register_value_t<Reg>;
+
+  // Constructs a snapshot of `reg` by reading it once.
+  explicit register_snapshot(Reg& reg) : reg_(reg), value_(reg) {}
+
+  // Returns a snapshot with the bits selected by `update.mask()` taken from
+  // `update.encoded()` and all other bits taken from the saved value.
+  constexpr register_snapshot modify(register_update<value_type> update) const
+  {
+    return {
+        reg_,
+        static_cast<value_type>((value_ & ~update.mask()) | update.encoded())};
+  }
+
+  // Returns a snapshot with the bits selected by `bits` set.
+  constexpr register_snapshot set(mask<value_type> bits) const
+  {
+    return {reg_, static_cast<value_type>(value_ | bits.value())};
+  }
+
+  // Returns a snapshot with the bits selected by `bits` cleared.
+  constexpr register_snapshot clear(mask<value_type> bits) const
+  {
+    return {reg_, static_cast<value_type>(value_ & ~bits.value())};
+  }
+
+  // Returns a snapshot with the bits selected by `bits` inverted.
+  constexpr register_snapshot toggle(mask<value_type> bits) const
+  {
+    return {reg_, static_cast<value_type>(value_ ^ bits.value())};
+  }
+
+  // Returns `set(bits)` if `cond` is `true`; otherwise returns `clear(bits)`.
+  constexpr register_snapshot set_or_clear(mask<value_type> bits,
+                                           bool cond) const
+  {
+    return cond ? set(bits) : clear(bits);
+  }
+
+  // Writes the entire saved value to the register once without reading it.
+  // Changes to the register since the snapshot was taken are not merged.
+  void write() const
+  {
+    reg_ = value_;
+  }
+
+private:
+  constexpr register_snapshot(Reg& reg, value_type value)
+      : reg_(reg), value_(value)
+  {
+  }
+
+  Reg& reg_;
+  value_type value_;
+};
+
+// Reads `reg` once and returns a snapshot bound to `reg`.
+template<writable_register Reg>
+[[nodiscard]] register_snapshot<Reg> read(Reg& reg)
 {
-  using U = std::remove_cv_t<Reg>;
-  static_assert(field_mask_for<First::mask, Reg>
-                    && (field_mask_for<Rest::mask, Reg> && ...),
-                "field mask incompatible with this register");
-  constexpr auto mask_or = static_cast<U>((First::mask | ... | Rest::mask));
-  constexpr int bit_count = (std::popcount(static_cast<U>(First::mask))
-                             + ...
-                             + std::popcount(static_cast<U>(Rest::mask)));
-
-  static_assert(std::popcount(mask_or) == bit_count, "overlapping field masks");
-
-  reg = static_cast<U>((reg & ~mask_or) | (first.encoded | ... | rest.encoded));
+  return register_snapshot<Reg>{reg};
 }
 
-// Sets the bits of `reg` selected by `Mask` if `cond` is `true` and clears them
-// otherwise. Reads `reg` once and writes it once, not atomically: a change made
-// in between is overwritten. A flag outside `Mask` that reads as 1 is cleared
-// if writing 1 clears it.
-template<auto Mask, some_writable_register Reg>
-  requires mask_for<Mask, Reg>
-void set_or_clear(Reg& reg, bool cond)
+// Returns the value of the field of `reg` selected by `mask`, shifted down
+// to bit zero. Reads `reg` once.
+template<device_register Reg>
+[[nodiscard]] register_value_t<Reg> read(Reg const& reg,
+                                         field_mask<register_value_t<Reg>> mask)
 {
-  if (cond)
-    set<Mask>(reg);
-  else
-    clear<Mask>(reg);
+  return static_cast<register_value_t<Reg>>((reg & mask.value())
+                                            >> std::countr_zero(mask.value()));
 }
 
-} // namespace mmio
-} // namespace emb
+// Writes `update.encoded()` to `reg` once without reading `reg`. Bits outside
+// `update.mask()` are written as zeros.
+template<writable_register Reg>
+void write(Reg& reg, register_update<register_value_t<Reg>> update)
+{
+  reg = update.encoded();
+}
+
+// Checks whether any of the bits of `reg` selected by `mask` are set. Reads
+// `reg` once.
+template<device_register Reg>
+[[nodiscard]] bool test_any(Reg const& reg, mask<register_value_t<Reg>> mask)
+{
+  return (reg & mask.value()) != 0;
+}
+
+// Checks whether all of the bits of `reg` selected by `mask` are set. Reads
+// `reg` once.
+template<device_register Reg>
+[[nodiscard]] bool test_all(Reg const& reg, mask<register_value_t<Reg>> mask)
+{
+  return (reg & mask.value()) == mask.value();
+}
+
+// Checks whether the flag of `reg` selected by `mask` is set. Reads `reg` once.
+template<device_register Reg>
+[[nodiscard]] bool test(Reg const& reg, flag_mask<register_value_t<Reg>> mask)
+{
+  return (reg & mask.value()) != 0;
+}
+
+// Clears the flags of `reg` selected by `mask` if writing one clears them.
+// Writes `reg` once without reading it: the selected bits are written as ones
+// and all other bits as zeros. This also clears any ordinary read-write bits
+// outside `mask`.
+template<writable_register Reg>
+void clear_w1(Reg& reg, mask<register_value_t<Reg>> mask)
+{
+  reg = mask.value();
+}
+
+// Clears the flags of `reg` selected by `mask` if writing zero clears them.
+// Writes `reg` once without reading it: the selected bits are written as zeros
+// and all other bits as ones. This also sets any ordinary read-write bits
+// outside `mask`.
+template<writable_register Reg>
+void clear_w0(Reg& reg, mask<register_value_t<Reg>> mask)
+{
+  reg = static_cast<register_value_t<Reg>>(~mask.value());
+}
+
+} // namespace emb::mmio
