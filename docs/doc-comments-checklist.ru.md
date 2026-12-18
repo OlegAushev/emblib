@@ -313,9 +313,12 @@ emblib не попал. Такие файлы помечены «песочни�
 - [ ] `emb/foc/types.hpp`
 - [ ] `emb/foc/utility.hpp`
 - [ ] `emb/fsm/command.hpp`
+- [ ] `emb/fsm/detail/machine.hpp`
+- [ ] `emb/fsm/fsm.hpp`
 - [ ] `emb/fsm/fsm_sp_cpp23.hpp`
 - [ ] `emb/fsm/fsm_v2.hpp`
-- [ ] `emb/fsm/fsm_v3.hpp`
+- [ ] `emb/fsm/hfsm.hpp`
+- [ ] `emb/fsm/hierarchy.hpp`
 - [ ] `emb/functional.hpp`
 - [ ] `emb/generators/ramp.hpp`
 - [ ] `emb/generators/sine.hpp`

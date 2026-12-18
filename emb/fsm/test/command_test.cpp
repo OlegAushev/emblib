@@ -1,5 +1,5 @@
 #include <emb/fsm/command.hpp>
-#include <emb/fsm/fsm_v3.hpp>
+#include <emb/fsm/fsm.hpp>
 
 #include <array>
 #include <cassert>
@@ -128,6 +128,8 @@ using next = std::optional<std::variant<parked, rolling>>;
 
 struct parked {
   static constexpr int id = 0;
+  static constexpr void on_entry(vehicle&) {}
+  static constexpr void on_exit(vehicle&) {}
   using gear_control = driver_control;
   using speed_control = idle_control;
   using limit_control = limiter_control;
@@ -136,6 +138,8 @@ struct parked {
 
 struct rolling {
   static constexpr int id = 1;
+  static constexpr void on_entry(vehicle&) {}
+  static constexpr void on_exit(vehicle&) {}
   using gear_control = driver_control;
   using speed_control = driver_control;
   using limit_control = limiter_control;
@@ -145,10 +149,9 @@ struct rolling {
 
 // ---- the context -----------------------------------------------------------
 
-class vehicle : public emb::fsm::v3::finite_state_machine<
-                    vehicle,
-                    emb::fsm::v3::mealy_policy,
-                    emb::typelist<parked, rolling>> {
+class vehicle
+    : public emb::fsm::finite_state_machine<vehicle,
+                                            emb::typelist<parked, rolling>> {
 public:
   gear pedal_gear = gear::neutral;
   speed pedal_speed{};
@@ -161,7 +164,14 @@ public:
   std::size_t speed_count = 0;
   int deliveries = 0;
 
-  constexpr vehicle() : fsm_type(parked{}) {}
+  constexpr vehicle() : fsm_type(parked{})
+  {
+    start_fsm();
+  }
+  constexpr ~vehicle()
+  {
+    stop_fsm();
+  }
 };
 
 // The states name controls and handle nothing themselves: every event reaches

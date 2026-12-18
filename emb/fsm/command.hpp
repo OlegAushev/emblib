@@ -94,8 +94,8 @@ inline constexpr bool is_variant = false;
 template<typename... Events>
 inline constexpr bool is_variant<std::variant<Events...>> = true;
 
-// Every state handles the event, or a common handler does for the states that
-// do not: dispatch() in emb::fsm::v3 is constrained on exactly that.
+// Every leaf must have a handler, whether its own, an ancestor's or a
+// common one. Both machines constrain dispatch() on exactly that.
 template<typename Context, typename Event>
 concept dispatches =
     requires(Context& ctx, Event event) { ctx.dispatch(std::move(event)); };
