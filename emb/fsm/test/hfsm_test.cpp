@@ -31,6 +31,7 @@ struct cancel {
   bool enabled;
 };
 struct partial {};
+struct bubble {};
 struct unknown {};
 
 struct command_source {
@@ -70,6 +71,7 @@ struct actions {
 struct root : actions<'P', 'p'> {
   static constexpr result on_event(machine const&, run const&);
   static constexpr result on_event(machine&, cancel const&);
+  static constexpr propagate_t on_event(machine&, bubble const&);
 };
 
 struct running : actions<'R', 'r'> {
@@ -169,6 +171,12 @@ constexpr result root::on_event(machine& m, cancel const&)
   return m.propagate();
 }
 
+constexpr propagate_t root::on_event(machine& m, bubble const&)
+{
+  m.trace.add('B');
+  return {};
+}
+
 constexpr result on_event(machine& m, cancel const&)
 {
   m.trace.add('4');
@@ -248,6 +256,8 @@ constexpr bool propagation()
   l.read();
   m.dispatch(cancel{false});
   if (l.read() != "1" || !m.in_state<warm>()) return false;
+  m.dispatch(bubble{}); // propagate past the root without a common handler
+  if (l.read() != "B" || !m.in_state<warm>()) return false;
   m.dispatch(cancel{true});
   return l.read() == "1234wsrI" && m.in_state<idle>();
 }

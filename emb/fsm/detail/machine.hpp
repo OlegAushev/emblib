@@ -89,17 +89,39 @@ consteval bool check_state_ids()
   return true;
 }
 
+// Only an absent overload permits fallback. A callable overload with a bad
+// result must reject dispatch, even if another handler could take the event.
+template<typename State, typename Context, typename Event>
+concept has_state_handler = requires(Context& ctx, Event&& event) {
+  State::on_event(ctx, std::forward<Event>(event));
+};
+
+template<typename Context, typename Event>
+concept has_common_handler = requires(Context& ctx, Event&& event) {
+  on_event(ctx, std::forward<Event>(event));
+};
+
 template<typename State, typename Context, typename Event, typename Result>
-concept state_event_handler = requires(Context& ctx, Event&& event) {
+concept valid_state_result = requires(Context& ctx, Event&& event) {
   {
     State::on_event(ctx, std::forward<Event>(event))
   } -> std::convertible_to<Result>;
 };
 
 template<typename Context, typename Event, typename Result>
-concept common_event_handler = requires(Context& ctx, Event&& event) {
+concept valid_common_result = requires(Context& ctx, Event&& event) {
   { on_event(ctx, std::forward<Event>(event)) } -> std::convertible_to<Result>;
 };
+
+template<typename Context, typename Event, typename Result, typename... States>
+consteval bool valid_handler_results(typelist<States...>)
+{
+  return (!has_common_handler<Context, Event>
+          || valid_common_result<Context, Event, Result>)
+      && ((!has_state_handler<States, Context, Event>
+           || valid_state_result<States, Context, Event, Result>)
+          && ...);
+}
 
 template<typename List, typename... States>
 concept state_query = sizeof...(States) > 0

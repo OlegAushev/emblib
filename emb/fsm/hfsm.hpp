@@ -88,19 +88,16 @@ private:
   static consteval handler<Event> handler_for()
   {
     if constexpr (std::same_as<State, void>) {
-      if constexpr (detail::common_event_handler<Derived,
-                                                 Event const&,
-                                                 next_state_type>) {
+      if constexpr (detail::has_common_handler<Derived, Event const&>) {
         return [](Derived& ctx, Event const& e) -> next_state_type {
           return on_event(ctx, e);
         };
       }
       return nullptr;
     }
-    else if constexpr (detail::state_event_handler<State,
-                                                   Derived,
-                                                   Event const&,
-                                                   next_state_type>) {
+    else if constexpr (detail::has_state_handler<State,
+                                                 Derived,
+                                                 Event const&>) {
       return [](Derived& ctx, Event const& e) -> next_state_type {
         next_state_type result = State::on_event(ctx, e);
         constexpr auto parent = handler_for<parent_t<Tree, State>, Event>();
@@ -127,7 +124,10 @@ public:
   // After the root the free on_event, if present, has the last word.
   // Propagation past the last handler ends without a transition.
   template<typename Event>
-    requires(handles_all<Event>(state_list{}))
+    requires(detail::valid_handler_results<Derived,
+                                           Event const&,
+                                           next_state_type>(nodes{}))
+         && (handles_all<Event>(state_list{}))
   constexpr void dispatch(Event const& event)
   {
     static constexpr auto handlers =

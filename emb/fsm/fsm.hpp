@@ -30,18 +30,15 @@ public:
   using next_state_type = std::optional<state_type>;
 
   template<typename Event>
-    requires(
-        detail::common_event_handler<Derived, Event, next_state_type>
-        || (detail::state_event_handler<States, Derived, Event, next_state_type>
-            && ...))
+    requires(detail::valid_handler_results<Derived, Event, next_state_type>(
+                state_list{}))
+         && (detail::has_common_handler<Derived, Event>
+             || (detail::has_state_handler<States, Derived, Event> && ...))
   constexpr void dispatch(Event&& event)
   {
     auto& ctx = this->get_context();
     auto next = this->visit([&]<typename S>(S const&) -> next_state_type {
-      if constexpr (detail::state_event_handler<S,
-                                                Derived,
-                                                Event,
-                                                next_state_type>) {
+      if constexpr (detail::has_state_handler<S, Derived, Event>) {
         return S::on_event(ctx, std::forward<Event>(event));
       }
       else {
