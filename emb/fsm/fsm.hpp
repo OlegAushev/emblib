@@ -47,24 +47,32 @@ public:
     });
     if (next) {
       stop_fsm();
-      this->state_ = std::move(*next);
+      std::visit(
+          [this]<typename State>(State&& target) {
+            this->state_.template emplace<State>(std::move(target));
+          },
+          std::move(*next));
       start_fsm();
     }
   }
 
   template<listed_in<state_list> State, typename... Args>
+    requires std::constructible_from<State, Args...>
   constexpr void force_transition(Args&&... args)
   {
     stop_fsm();
-    this->state_ =
-        state_type(std::in_place_type<State>, std::forward<Args>(args)...);
+    // The arguments may refer to the leaf that emplace() destroys.
+    this->state_.template emplace<State>(State(std::forward<Args>(args)...));
     start_fsm();
   }
 
   template<listed_in<state_list> State, typename... Args>
+    requires std::constructible_from<State, Args...>
   [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
   {
-    return state_type(std::in_place_type<State>, std::forward<Args>(args)...);
+    return next_state_type(std::in_place,
+                           std::in_place_type<State>,
+                           std::forward<Args>(args)...);
   }
 
   [[nodiscard]] static constexpr next_state_type no_transition()

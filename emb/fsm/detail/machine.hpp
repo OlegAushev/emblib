@@ -139,6 +139,8 @@ class machine_base {
 template<typename Derived, typename... States>
 class machine_base<Derived, typelist<States...>> {
   static_assert(check_state_ids<States...>());
+  static_assert((std::is_move_constructible_v<States> && ...),
+                "every leaf must be move-constructible");
 public:
   using state_list = typelist<States...>;
   using context_type = Derived;
@@ -148,7 +150,7 @@ protected:
 
   template<listed_in<state_list> State>
   constexpr explicit machine_base(State&& initial_state)
-      : state_(std::forward<State>(initial_state))
+      : state_(std::in_place_type<State>, std::forward<State>(initial_state))
   {
   }
 

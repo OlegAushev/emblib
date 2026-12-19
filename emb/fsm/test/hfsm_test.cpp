@@ -75,6 +75,7 @@ struct root : actions<'P', 'p'> {
 };
 
 struct running : actions<'R', 'r'> {
+  running() = delete; // A transition to running constructs warm instead.
   static constexpr no_transition_t on_event(machine&, run const&)
   {
     return {};
@@ -106,8 +107,10 @@ struct ready : leaf<2, 'D', 'd'> {
 };
 
 struct active : leaf<3, 'A', 'a'> {
-  int power;
+  int const power;
   constexpr explicit active(int p) : power(p) {}
+  explicit active(active&&) = default;
+  static constexpr result on_event(machine&, run const&);
 };
 
 struct machine : hierarchical_state_machine<machine, tree> {
@@ -151,6 +154,11 @@ constexpr result warm::on_event(machine&, advance const&)
 constexpr result ready::on_event(machine&, advance const&)
 {
   return machine::transition_to<active>(42);
+}
+
+constexpr result active::on_event(machine& m, run const&)
+{
+  return m.transition_to<active>(std::get<active>(m.state()).power + 1);
 }
 
 constexpr result warm::on_event(machine& m, cancel const& e)
@@ -215,6 +223,19 @@ static_assert(query<idle, starting, root>);
 static_assert(!query<> && !query<running, running> && !query<warm, unknown>);
 static_assert(!dispatchable<unknown> && !dispatchable<partial>);
 
+template<typename State, typename... Args>
+concept can_request =
+    requires(Args... args) { machine::transition_to<State>(args...); };
+
+template<typename State, typename... Args>
+concept can_force =
+    requires(machine& m, Args... args) { m.force_transition<State>(args...); };
+
+static_assert(can_request<active, int> && can_force<active, int>);
+static_assert(!can_request<active> && !can_force<active>);
+static_assert(can_request<running> && can_force<running>);
+static_assert(!can_request<running, int> && !can_force<running, int>);
+
 constexpr bool paths()
 {
   log l;
@@ -237,6 +258,9 @@ constexpr bool paths()
       return false;
     m.force_transition<active>(7);
     if (l.read() != "aA" || std::get<active>(m.state()).power != 7)
+      return false;
+    command::deliver<channel>(m);
+    if (l.read() != "aA" || std::get<active>(m.state()).power != 8)
       return false;
     m.force_transition<running>(); // active ancestor, follow its initial path
     if (l.read() != "aSW") return false;

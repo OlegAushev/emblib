@@ -46,6 +46,7 @@ public:
   // Both transition functions follow initial children to a leaf before
   // finding the common ancestor. The arguments construct that leaf.
   template<listed_in<nodes> State, typename... Args>
+    requires std::constructible_from<initial_leaf_t<Tree, State>, Args...>
   [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
   {
     return next_state_type(std::in_place_type<initial_leaf_t<Tree, State>>,
@@ -53,10 +54,10 @@ public:
   }
 
   template<listed_in<nodes> State, typename... Args>
+    requires std::constructible_from<initial_leaf_t<Tree, State>, Args...>
   constexpr void force_transition(Args&&... args)
   {
-    transition(state_type(std::in_place_type<initial_leaf_t<Tree, State>>,
-                          std::forward<Args>(args)...));
+    transition(initial_leaf_t<Tree, State>(std::forward<Args>(args)...));
   }
 
   [[nodiscard]] static constexpr next_state_type no_transition()
@@ -84,12 +85,14 @@ private:
 
   // Resolve absent handlers at compile time. Leaves inheriting a handler
   // share one table entry point, including the code for explicit propagation.
+  // Static lambdas keep calls through the table constexpr on GCC for move-only
+  // results.
   template<typename State, typename Event>
   static consteval handler<Event> handler_for()
   {
     if constexpr (std::same_as<State, void>) {
       if constexpr (detail::has_common_handler<Derived, Event const&>) {
-        return [](Derived& ctx, Event const& e) -> next_state_type {
+        return [](Derived& ctx, Event const& e) static -> next_state_type {
           return on_event(ctx, e);
         };
       }
@@ -98,7 +101,7 @@ private:
     else if constexpr (detail::has_state_handler<State,
                                                  Derived,
                                                  Event const&>) {
-      return [](Derived& ctx, Event const& e) -> next_state_type {
+      return [](Derived& ctx, Event const& e) static -> next_state_type {
         next_state_type result = State::on_event(ctx, e);
         constexpr auto parent = handler_for<parent_t<Tree, State>, Event>();
         if constexpr (parent != nullptr) {
@@ -181,12 +184,13 @@ private:
     this->visit([&]<typename S>(S const&) { leave_path<S>(to); });
   }
 
-  constexpr void transition(state_type target)
+  template<typename Target>
+  constexpr void transition(Target&& target)
   {
     // Visiting the paths independently avoids instantiating every pair.
     auto const from = this->state_.index();
-    leave(target.index());
-    this->state_ = std::move(target);
+    leave(typelist_index_v<Target, state_list>);
+    this->state_.template emplace<Target>(std::move(target));
     enter(from);
   }
 
@@ -195,7 +199,7 @@ private:
     std::visit(
         [&]<typename Target>(Target&& target) {
           if constexpr (listed_in<Target, state_list>) {
-            transition(state_type(std::move(target)));
+            transition(std::move(target));
           }
         },
         std::move(next));
