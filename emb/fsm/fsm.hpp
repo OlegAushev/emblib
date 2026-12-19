@@ -13,6 +13,8 @@ namespace emb::fsm {
 // The current state handles each event for which it declares an overload.
 // Otherwise the machine calls the free on_event found by argument-dependent
 // lookup. An empty result consumes the event without leaving the state.
+// Dispatch, forced transitions, startup and shutdown run to completion.
+// Re-entering any of them on the same machine calls emb::panic().
 template<typename Derived, typename StateList>
 class finite_state_machine : public detail::machine_base<Derived, StateList> {};
 
@@ -36,6 +38,7 @@ public:
              || (detail::has_state_handler<States, Derived, Event> && ...))
   constexpr void dispatch(Event&& event)
   {
+    auto const guard = this->guard_execution();
     auto& ctx = this->get_context();
     auto next = this->visit([&]<typename S>(S const&) -> next_state_type {
       if constexpr (detail::has_state_handler<S, Derived, Event>) {
@@ -46,13 +49,13 @@ public:
       }
     });
     if (next) {
-      stop_fsm();
+      leave();
       std::visit(
           [this]<typename State>(State&& target) {
             this->state_.template emplace<State>(std::move(target));
           },
           std::move(*next));
-      start_fsm();
+      enter();
     }
   }
 
@@ -60,10 +63,11 @@ public:
     requires std::constructible_from<State, Args...>
   constexpr void force_transition(Args&&... args)
   {
-    stop_fsm();
+    auto const guard = this->guard_execution();
+    leave();
     // The arguments may refer to the leaf that emplace() destroys.
     this->state_.template emplace<State>(State(std::forward<Args>(args)...));
-    start_fsm();
+    enter();
   }
 
   template<listed_in<state_list> State, typename... Args>
@@ -89,11 +93,23 @@ public:
 protected:
   constexpr void start_fsm()
   {
+    auto const guard = this->guard_execution();
+    enter();
+  }
+
+  constexpr void stop_fsm()
+  {
+    auto const guard = this->guard_execution();
+    leave();
+  }
+private:
+  constexpr void enter()
+  {
     this->visit(
         [this]<typename S>(S const&) { S::on_entry(this->get_context()); });
   }
 
-  constexpr void stop_fsm()
+  constexpr void leave()
   {
     this->visit(
         [this]<typename S>(S const&) { S::on_exit(this->get_context()); });

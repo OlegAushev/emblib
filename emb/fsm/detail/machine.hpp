@@ -3,6 +3,7 @@
 #if __cplusplus >= 202300
 
 #include <emb/meta/typelist.hpp>
+#include <emb/panic.hpp>
 
 #include <array>
 #include <concepts>
@@ -128,6 +129,26 @@ concept state_query = sizeof...(States) > 0
                    && (listed_in<States, List> && ...)
                    && duplicate_free_typelist<typelist<States...>>;
 
+// One guard spans the handler, state replacement and all exit/entry actions.
+class [[nodiscard]] execution_guard {
+  bool& executing_;
+public:
+  constexpr explicit execution_guard(bool& executing) noexcept
+      : executing_(executing)
+  {
+    if (executing_) EMB_PANIC("fsm: recursive execution of the same machine");
+    executing_ = true;
+  }
+
+  execution_guard(execution_guard const&) = delete;
+  execution_guard& operator=(execution_guard const&) = delete;
+
+  constexpr ~execution_guard()
+  {
+    executing_ = false;
+  }
+};
+
 // Both machines store and expose just the active leaf. In particular, a
 // visitor and a command channel see exactly the types in state_list.
 template<typename Derived, typename StateList>
@@ -158,6 +179,11 @@ protected:
   {
     return static_cast<context_type&>(*this);
   }
+
+  constexpr execution_guard guard_execution() noexcept
+  {
+    return execution_guard(executing_);
+  }
 public:
   machine_base(machine_base const&) = delete;
   machine_base& operator=(machine_base const&) = delete;
@@ -179,6 +205,8 @@ public:
   {
     return visit([]<typename S>(S const&) { return S::id; });
   }
+private:
+  bool executing_ = false;
 };
 
 } // namespace emb::fsm::detail

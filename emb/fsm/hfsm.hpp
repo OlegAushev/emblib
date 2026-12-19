@@ -11,6 +11,8 @@ namespace emb::fsm {
 // appear in state_list, state(), visit() and state_id(). Every state, including
 // the root, defines on_entry(Derived&) and on_exit(Derived&). Call start_fsm()
 // and stop_fsm() in the derived constructor and destructor.
+// Dispatch, forced transitions, startup and shutdown run to completion.
+// Re-entering any of them on the same machine calls emb::panic().
 template<typename Derived, typename Tree>
 class hierarchical_state_machine
     : public detail::machine_base<Derived, leaf_states_t<Tree>> {
@@ -57,6 +59,7 @@ public:
     requires std::constructible_from<initial_leaf_t<Tree, State>, Args...>
   constexpr void force_transition(Args&&... args)
   {
+    auto const guard = this->guard_execution();
     transition(initial_leaf_t<Tree, State>(std::forward<Args>(args)...));
   }
 
@@ -133,6 +136,7 @@ public:
          && (handles_all<Event>(state_list{}))
   constexpr void dispatch(Event const& event)
   {
+    auto const guard = this->guard_execution();
     static constexpr auto handlers =
         []<typename... Leaves>(typelist<Leaves...>) {
           return std::array{handler_for<Leaves, Event>()...};
@@ -143,11 +147,13 @@ public:
 protected:
   constexpr void start_fsm()
   {
+    auto const guard = this->guard_execution();
     enter(std::variant_npos);
   }
 
   constexpr void stop_fsm()
   {
+    auto const guard = this->guard_execution();
     leave(std::variant_npos);
   }
 
