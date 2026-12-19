@@ -21,8 +21,9 @@ class finite_state_machine<Derived, typelist<States...>>
     : public detail::machine_base<Derived, typelist<States...>> {
   using base = detail::machine_base<Derived, typelist<States...>>;
   static_assert(detail::check_actions<Derived>(typelist<States...>{}));
-public:
+protected:
   using base::base;
+public:
   using typename base::state_list;
   using typename base::state_type;
   using fsm_type = finite_state_machine;

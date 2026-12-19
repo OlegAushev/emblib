@@ -1,5 +1,7 @@
 #include <emb/fsm/fsm.hpp>
 
+#include <type_traits>
+
 namespace {
 
 struct switch_machine;
@@ -134,6 +136,14 @@ concept query = requires(switch_machine const& s) { s.in_state<S...>(); };
 template<typename E>
 concept dispatchable =
     requires(switch_machine& s, E const& e) { s.dispatch(e); };
+
+using fsm = switch_machine::fsm_type;
+static_assert(!std::is_constructible_v<fsm, closed>);
+static_assert(!std::is_copy_constructible_v<fsm>);
+static_assert(!std::is_move_constructible_v<fsm>);
+static_assert(!std::is_copy_assignable_v<fsm>);
+static_assert(!std::is_move_assignable_v<fsm>);
+static_assert(!std::is_assignable_v<fsm&, opened>);
 
 static_assert(query<opened> && query<opened, closed, destroyed>);
 static_assert(!query<> && !query<unknown> && !query<opened, unknown>);

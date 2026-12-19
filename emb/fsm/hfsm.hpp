@@ -20,18 +20,20 @@ class hierarchical_state_machine
   using nodes = all_states_t<Tree>;
   static_assert(detail::check_actions<Derived>(nodes{}));
 
-public:
+protected:
   using base::base;
-  using typename base::state_list;
-  using typename base::state_type;
-  using fsm_type = hierarchical_state_machine;
-  using next_state_type = event_result_t<Tree>;
 
   constexpr hierarchical_state_machine()
     requires std::default_initializable<initial_state>
       : base(initial_state{})
   {
   }
+
+public:
+  using typename base::state_list;
+  using typename base::state_type;
+  using fsm_type = hierarchical_state_machine;
+  using next_state_type = event_result_t<Tree>;
 
   // Returns true if any of the named states is the leaf or one of its ancestors.
   template<typename... State>

@@ -2,6 +2,7 @@
 #include <emb/fsm/hfsm.hpp>
 
 #include <string_view>
+#include <type_traits>
 
 namespace {
 
@@ -178,6 +179,15 @@ constexpr result on_event(machine const&, advance const&)
 {
   return {};
 }
+
+using fsm = machine::fsm_type;
+static_assert(!std::is_default_constructible_v<fsm>);
+static_assert(!std::is_constructible_v<fsm, active>);
+static_assert(!std::is_copy_constructible_v<fsm>);
+static_assert(!std::is_move_constructible_v<fsm>);
+static_assert(!std::is_copy_assignable_v<fsm>);
+static_assert(!std::is_move_assignable_v<fsm>);
+static_assert(!std::is_assignable_v<fsm&, active>);
 
 static_assert(std::same_as<machine::state_list,
                            emb::typelist<idle, active, ready, warm>>);

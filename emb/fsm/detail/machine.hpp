@@ -124,6 +124,12 @@ public:
 protected:
   state_type state_;
 
+  template<listed_in<state_list> State>
+  constexpr explicit machine_base(State&& initial_state)
+      : state_(std::forward<State>(initial_state))
+  {
+  }
+
   constexpr context_type& get_context()
   {
     return static_cast<context_type&>(*this);
@@ -131,14 +137,8 @@ protected:
 public:
   machine_base(machine_base const&) = delete;
   machine_base& operator=(machine_base const&) = delete;
-  machine_base(machine_base&&) = default;
-  machine_base& operator=(machine_base&&) = default;
-
-  template<listed_in<state_list> State>
-  constexpr machine_base(State&& initial_state)
-      : state_(std::forward<State>(initial_state))
-  {
-  }
+  machine_base(machine_base&&) = delete;
+  machine_base& operator=(machine_base&&) = delete;
 
   [[nodiscard]] constexpr state_type const& state() const
   {
