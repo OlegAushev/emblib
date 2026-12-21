@@ -2,7 +2,6 @@
 #include <emb/fsm/fsm.hpp>
 
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <optional>
 #include <type_traits>
@@ -392,16 +391,15 @@ constexpr bool test_state_names_the_control()
   vehicle v;
 
   deliver_all<channels>(v);
-  assert(v.in_state<parked>());
-  assert(v.last_gear == gear::neutral);
-  assert(v.speeds[0] == speed{});
+  if (!v.in_state<parked>()
+      || v.last_gear != gear::neutral
+      || v.speeds[0] != speed{})
+    return false;
 
   // the pedal is there to read, but in parked nobody drives the speed
   v.pedal_speed = speed{10.f};
   deliver<speed_channel>(v);
-  assert(v.speeds[2] == speed{});
-
-  return true;
+  return v.speeds[2] == speed{};
 }
 
 constexpr bool test_delivery_order()
@@ -414,12 +412,10 @@ constexpr bool test_delivery_order()
   // rolling, and the speed channel reads the state it moved to; the variant
   // hands over the one event it holds
   deliver_all<channels>(v);
-  assert(v.in_state<rolling>());
-  assert(v.last_gear == gear::forward);
-  assert(v.speeds[0] == speed{10.f});
-  assert(v.deliveries == 3);
-
-  return true;
+  return v.in_state<rolling>()
+      && v.last_gear == gear::forward
+      && v.speeds[0] == speed{10.f}
+      && v.deliveries == 3;
 }
 
 constexpr bool test_level_semantics()
@@ -431,10 +427,7 @@ constexpr bool test_level_semantics()
   deliver_all<channels>(v);
   deliver_all<channels>(v);
   deliver_all<channels>(v);
-  assert(v.deliveries == 9);
-  assert(v.last_gear == gear::forward);
-
-  return true;
+  return v.deliveries == 9 && v.last_gear == gear::forward;
 }
 
 constexpr bool test_nothing_to_restore()
@@ -443,18 +436,16 @@ constexpr bool test_nothing_to_restore()
   v.pedal_gear = gear::forward;
   v.pedal_speed = speed{10.f};
   deliver_all<channels>(v);
-  assert(v.speeds[0] == speed{10.f});
+  if (v.speeds[0] != speed{10.f}) return false;
 
   // the owner is what the state declares: leaving a state leaves nothing
   // behind that a later state would have to restore
   v.pedal_gear = gear::neutral;
   v.dispatch(halt{});
   deliver_all<channels>(v);
-  assert(v.in_state<parked>());
-  assert(v.last_gear == gear::neutral);
-  assert(v.speeds[2] == speed{});
-
-  return true;
+  return v.in_state<parked>()
+      && v.last_gear == gear::neutral
+      && v.speeds[2] == speed{};
 }
 
 constexpr bool test_one_event_two_channels()
@@ -467,11 +458,9 @@ constexpr bool test_one_event_two_channels()
   // speed and limit carry the same event: each channel still reaches its own
   // control, and the machine takes both through one handler, in list order
   deliver_all<channels>(v);
-  assert(v.speed_count == 2);
-  assert(v.speeds[0] == speed{10.f});
-  assert(v.speeds[1] == speed{30.f});
-
-  return true;
+  return v.speed_count == 2
+      && v.speeds[0] == speed{10.f}
+      && v.speeds[1] == speed{30.f};
 }
 
 // ---- reading ---------------------------------------------------------------
@@ -482,16 +471,13 @@ constexpr bool test_read_follows_the_state()
   v.pedal_throttle = throttle{40.f};
 
   // the pedal is there to read, but in parked nobody drives the throttle
-  assert(read<throttle_channel>(v) == throttle{});
+  if (read<throttle_channel>(v) != throttle{}) return false;
 
   // go moves the vehicle to rolling, and the next read asks the control that
   // rolling names
   v.pedal_gear = gear::forward;
   deliver<gear_channel>(v);
-  assert(v.in_state<rolling>());
-  assert(read<throttle_channel>(v) == throttle{40.f});
-
-  return true;
+  return v.in_state<rolling>() && read<throttle_channel>(v) == throttle{40.f};
 }
 
 constexpr bool test_read_dispatches_nothing()
@@ -501,12 +487,10 @@ constexpr bool test_read_dispatches_nothing()
 
   // reading go leaves the vehicle parked, and reading a speed hands the
   // machine nothing
-  assert(std::holds_alternative<go>(read<gear_channel>(v)));
-  assert(v.in_state<parked>());
-  assert(read<speed_channel>(v) == speed{});
-  assert(v.deliveries == 0);
-
-  return true;
+  return std::holds_alternative<go>(read<gear_channel>(v))
+      && v.in_state<parked>()
+      && read<speed_channel>(v) == speed{}
+      && v.deliveries == 0;
 }
 
 static_assert(test_state_names_the_control());
