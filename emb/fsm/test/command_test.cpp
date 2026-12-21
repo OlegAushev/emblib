@@ -374,9 +374,11 @@ static_assert(delivers_all<channels>);
 // parked names no cruise control
 static_assert(!reads<cruise_channel>);
 static_assert(!delivers<cruise_channel>);
+static_assert(!delivers_all<emb::typelist<cruise_channel, gear_channel>>);
 
 // data: no handler takes a throttle
 static_assert(!delivers<throttle_channel>);
+static_assert(!delivers_all<emb::typelist<gear_channel, throttle_channel>>);
 
 // a channel listed twice, a list of none, and no list at all
 static_assert(!delivers_all<emb::typelist<gear_channel, gear_channel>>);

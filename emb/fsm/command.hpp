@@ -194,6 +194,12 @@ constexpr void deliver(Context& ctx)
 
 namespace detail {
 
+template<typename Context, typename... Channels>
+consteval bool all_deliverable(typelist<Channels...>)
+{
+  return (deliverable<Channels, Context> && ...);
+}
+
 template<typename... Channels, typename Context>
 constexpr void deliver_each(typelist<Channels...>, Context& ctx)
 {
@@ -205,15 +211,17 @@ constexpr void deliver_each(typelist<Channels...>, Context& ctx)
 // Every channel in one call, in list order: a fourth channel is a fourth entry
 // in the list, not a fourth line somebody has to remember in an interrupt
 // handler. The order is observable -- delivering a command may move the state
-// machine, and the channels after it read the state it moved to. A channel is
-// listed once; listed twice, it would be dispatched twice per pass.
+// machine, and the channels after it read the state it moved to. The list
+// must be nonempty, with each channel deliverable to Context and listed once.
 //
 // Delivered on every call, not on change: a command is a request the control
 // holds, and a state that could not act on it yet relies on seeing it again. A
 // channel's events must therefore bear repeating; a one-shot event is
 // dispatched by whoever raises it, not carried by a channel.
 template<typename ChannelList, typename Context>
-  requires duplicate_free_typelist<ChannelList> && (ChannelList::size > 0)
+  requires duplicate_free_typelist<ChannelList>
+        && (ChannelList::size > 0)
+        && (detail::all_deliverable<Context>(ChannelList{}))
 constexpr void deliver_all(Context& ctx)
 {
   detail::deliver_each(ChannelList{}, ctx);
