@@ -13,7 +13,7 @@ namespace emb::fsm {
 // The current state handles each event for which it declares an overload.
 // Otherwise the machine calls the free on_event found by argument-dependent
 // lookup. An empty result consumes the event without leaving the state.
-// Dispatch, forced transitions, startup and shutdown run to completion.
+// Dispatch, startup and shutdown run to completion.
 // Re-entering any of them on the same machine calls emb::panic().
 template<typename Derived, typename StateList>
 class finite_state_machine : public detail::machine_base<Derived, StateList> {};
@@ -59,17 +59,7 @@ public:
     }
   }
 
-  template<listed_in<state_list> State, typename... Args>
-    requires std::constructible_from<State, Args...>
-  constexpr void force_transition(Args&&... args)
-  {
-    auto const guard = this->guard_execution();
-    leave();
-    // The arguments may refer to the leaf that emplace() destroys.
-    this->state_.template emplace<State>(State(std::forward<Args>(args)...));
-    enter();
-  }
-
+  // Constructs a handler result. Only dispatch() applies the transition.
   template<listed_in<state_list> State, typename... Args>
     requires std::constructible_from<State, Args...>
   [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)

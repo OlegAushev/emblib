@@ -9,7 +9,6 @@ using namespace emb::fsm;
 
 enum class operation {
   dispatch,
-  force,
   start,
   stop
 };
@@ -58,9 +57,6 @@ struct machine : Base<machine<Base>> {
     case operation::dispatch:
       this->dispatch(tick{});
       break;
-    case operation::force:
-      this->template force_transition<leaf>();
-      break;
     case operation::start:
       this->start_fsm();
       break;
@@ -91,35 +87,34 @@ constexpr bool reenter(operation outer, operation inner, int trigger)
 }
 
 // Reaching EMB_PANIC prevents constant evaluation.
-template<typename M, operation Outer, operation Inner, int Trigger = 1>
+template<typename M, operation Outer, operation Inner, int Trigger>
 concept allows_reentry = requires {
   typename std::bool_constant<reenter<M>(Outer, Inner, Trigger)>;
 };
+
+template<typename M, operation Outer, int Trigger = 1>
+constexpr bool guarded = !allows_reentry<M, Outer, operation::dispatch, Trigger>
+                      && !allows_reentry<M, Outer, operation::start, Trigger>
+                      && !allows_reentry<M, Outer, operation::stop, Trigger>;
 
 template<typename M>
 constexpr bool execution()
 {
   using enum operation;
-  static_assert(!allows_reentry<M, dispatch, dispatch>);
-  static_assert(!allows_reentry<M, dispatch, force>);
-  static_assert(!allows_reentry<M, dispatch, force, 2>); // on_exit
-  static_assert(!allows_reentry<M, dispatch, force, 3>); // on_entry
-  static_assert(!allows_reentry<M, force, dispatch>);
-  static_assert(!allows_reentry<M, force, dispatch, 2>);
-  static_assert(!allows_reentry<M, start, force>);
-  static_assert(!allows_reentry<M, stop, dispatch>);
-  static_assert(!allows_reentry<M, dispatch, start>);
-  static_assert(!allows_reentry<M, dispatch, stop>);
+  static_assert(guarded<M, dispatch>);    // on_event
+  static_assert(guarded<M, dispatch, 2>); // on_exit
+  static_assert(guarded<M, dispatch, 3>); // on_entry
+  static_assert(guarded<M, start>);
+  static_assert(guarded<M, stop>);
 
   M a, b;
   a.target = &b;
   a.inner = dispatch;
   a.invoke(dispatch);
   if (a.calls != 3 || b.calls != 3) return false;
-  a.invoke(force);
   a.invoke(stop);
   a.invoke(start);
-  return a.calls == 7;
+  return a.calls == 5;
 }
 
 static_assert(execution<machine<flat>>());

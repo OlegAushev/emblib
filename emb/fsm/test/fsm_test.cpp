@@ -164,20 +164,15 @@ static_assert(!dispatchable<unknown>);
 template<typename State>
 concept can_request = requires { switch_machine::transition_to<State>(3); };
 
-template<typename State>
-concept can_force =
-    requires(switch_machine& s) { s.force_transition<State>(3); };
-
-static_assert(can_request<opened> && can_force<opened>);
-static_assert(!can_request<closed> && !can_force<closed>);
+static_assert(can_request<opened> && !can_request<closed>);
 
 constexpr bool self_transition()
 {
   switch_machine s;
-  s.force_transition<opened>(2);
+  s.dispatch(reopen{2});
   s.dispatch(reopen{3});
   if (s.last_width != 2 || std::get<opened>(s.state()).width != 3) return false;
-  s.force_transition<opened>(std::get<opened>(s.state()).width);
+  s.dispatch(reopen{std::get<opened>(s.state()).width});
   return s.last_width == 3
       && std::get<opened>(s.state()).width == 3
       && s.open_exits == 2
@@ -195,7 +190,7 @@ constexpr bool transitions()
       || s.closed_entries != 1)
     return false;
   s.dispatch(update{});
-  s.force_transition<opened>();
+  s.dispatch(open{});
   if (!s.in_state<opened>()
       || s.state_id() != position::open
       || s.visit(visitor{}) != position::open

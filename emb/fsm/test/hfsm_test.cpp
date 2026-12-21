@@ -26,6 +26,7 @@ using tree =
 using result = event_result_t<tree>;
 
 struct run {};
+struct restart {};
 struct advance {};
 struct cancel {
   bool enabled;
@@ -70,6 +71,7 @@ struct actions {
 
 struct root : actions<'P', 'p'> {
   static constexpr result on_event(machine const&, run const&);
+  static constexpr result on_event(machine const&, restart const&);
   static constexpr result on_event(machine&, cancel const&);
   static constexpr propagate_t on_event(machine&, bubble const&);
 };
@@ -95,7 +97,9 @@ struct leaf : actions<Enter, Exit> {
   using source = command_source;
 };
 
-struct idle : leaf<0, 'I', 'i'> {};
+struct idle : leaf<0, 'I', 'i'> {
+  static constexpr result on_event(machine&, advance const&);
+};
 
 struct warm : leaf<1, 'W', 'w'> {
   static constexpr result on_event(machine&, advance const&);
@@ -111,6 +115,7 @@ struct active : leaf<3, 'A', 'a'> {
   constexpr explicit active(int p) : power(p) {}
   explicit active(active&&) = default;
   static constexpr result on_event(machine&, run const&);
+  static constexpr result on_event(machine const&, restart const&);
 };
 
 struct machine : hierarchical_state_machine<machine, tree> {
@@ -144,6 +149,21 @@ constexpr void actions<Enter, Exit>::on_exit(machine& m)
 constexpr result root::on_event(machine const&, run const&)
 {
   return machine::transition_to<running>();
+}
+
+constexpr result root::on_event(machine const&, restart const&)
+{
+  return machine::transition_to<root>();
+}
+
+constexpr result active::on_event(machine const&, restart const&)
+{
+  return machine::transition_to<running>();
+}
+
+constexpr result idle::on_event(machine&, advance const&)
+{
+  return ready{};
 }
 
 constexpr result warm::on_event(machine&, advance const&)
@@ -227,14 +247,8 @@ template<typename State, typename... Args>
 concept can_request =
     requires(Args... args) { machine::transition_to<State>(args...); };
 
-template<typename State, typename... Args>
-concept can_force =
-    requires(machine& m, Args... args) { m.force_transition<State>(args...); };
-
-static_assert(can_request<active, int> && can_force<active, int>);
-static_assert(!can_request<active> && !can_force<active>);
-static_assert(can_request<running> && can_force<running>);
-static_assert(!can_request<running, int> && !can_force<running, int>);
+static_assert(can_request<active, int> && !can_request<active>);
+static_assert(can_request<running> && !can_request<running, int>);
 
 constexpr bool paths()
 {
@@ -256,17 +270,14 @@ constexpr bool paths()
     m.dispatch(advance{});
     if (l.read() != "dsA" || std::get<active>(m.state()).power != 42)
       return false;
-    m.force_transition<active>(7);
-    if (l.read() != "aA" || std::get<active>(m.state()).power != 7)
-      return false;
     command::deliver<channel>(m);
-    if (l.read() != "aA" || std::get<active>(m.state()).power != 8)
+    if (l.read() != "aA" || std::get<active>(m.state()).power != 43)
       return false;
-    m.force_transition<running>(); // active ancestor, follow its initial path
+    m.dispatch(restart{}); // active targets its ancestor running
     if (l.read() != "aSW") return false;
-    m.force_transition<root>();
+    m.dispatch(restart{}); // warm inherits the root's restart
     if (l.read() != "wsrI") return false;
-    m.force_transition<ready>();
+    m.dispatch(advance{});
     if (l.read() != "iRSD") return false;
   }
   return l.read() == "dsrp";

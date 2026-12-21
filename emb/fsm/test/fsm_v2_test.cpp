@@ -120,7 +120,7 @@ constexpr bool test_moore_fsm_v2()
   assert(s.closed_entries == 1);
   assert(s.visit(SwitchVisitor{}) == SwitchStateId::closed);
 
-  s.force_transition<OpenState>();
+  s.dispatch(OpenEvent{});
   assert(s.in_state<OpenState>());
   assert(s.state_id() == SwitchStateId::open);
   assert(s.closed_entries == 1);
@@ -256,7 +256,7 @@ constexpr bool test_mealy_fsm_v2()
   assert(s.state_id() == SwitchStateId::closed);
   assert(s.visit(SwitchVisitor{}) == SwitchStateId::closed);
 
-  s.force_transition<OpenState>();
+  s.dispatch(OpenEvent{});
   assert(s.in_state<OpenState>());
   assert(s.state_id() == SwitchStateId::open);
   assert(s.visit(SwitchVisitor{}) == SwitchStateId::open);
@@ -481,7 +481,7 @@ constexpr bool test_mixed_fsm_v2()
   s.dispatch(UpdateEvent{});
   assert(s.updates == 1);
 
-  s.force_transition<OpenState>();
+  s.dispatch(OpenEvent{});
   assert(s.in_state<OpenState>());
   assert(s.state_id() == SwitchStateId::open);
   assert(s.closed_entries == 1);

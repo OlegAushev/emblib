@@ -11,7 +11,7 @@ namespace emb::fsm {
 // appear in state_list, state(), visit() and state_id(). Every state, including
 // the root, defines on_entry(Derived&) and on_exit(Derived&). Call start_fsm()
 // and stop_fsm() in the derived constructor and destructor.
-// Dispatch, forced transitions, startup and shutdown run to completion.
+// Dispatch, startup and shutdown run to completion.
 // Re-entering any of them on the same machine calls emb::panic().
 template<typename Derived, typename Tree>
 class hierarchical_state_machine
@@ -45,22 +45,14 @@ public:
     return (contains<State>(this->state_.index()) || ...);
   }
 
-  // Both transition functions follow initial children to a leaf before
-  // finding the common ancestor. The arguments construct that leaf.
+  // Constructs a handler result, following initial children to a leaf.
+  // Only dispatch() applies the transition.
   template<listed_in<nodes> State, typename... Args>
     requires std::constructible_from<initial_leaf_t<Tree, State>, Args...>
   [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
   {
     return next_state_type(std::in_place_type<initial_leaf_t<Tree, State>>,
                            std::forward<Args>(args)...);
-  }
-
-  template<listed_in<nodes> State, typename... Args>
-    requires std::constructible_from<initial_leaf_t<Tree, State>, Args...>
-  constexpr void force_transition(Args&&... args)
-  {
-    auto const guard = this->guard_execution();
-    transition(initial_leaf_t<Tree, State>(std::forward<Args>(args)...));
   }
 
   [[nodiscard]] static constexpr next_state_type no_transition()

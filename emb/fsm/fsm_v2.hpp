@@ -198,15 +198,6 @@ public:
 
   template<typename State, typename... Args>
     requires detail::one_of_fsm_states<State, States...>
-  constexpr void force_transition(Args&&... args)
-  {
-    exit_state();
-    state_ = state_type(std::in_place_type<State>, std::forward<Args>(args)...);
-    enter_state();
-  }
-public:
-  template<typename State, typename... Args>
-    requires detail::one_of_fsm_states<State, States...>
   [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
   {
     return state_type(std::in_place_type<State>, std::forward<Args>(args)...);
