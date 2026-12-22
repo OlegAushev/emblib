@@ -92,4 +92,42 @@ static_assert(!command::deliverable<channel, context<nested>>);
 static_assert(!command::readable<channel, int>);
 static_assert(!command::deliverable<channel, int>);
 
+namespace actions {
+
+struct idle {
+  static constexpr int id = 0;
+};
+using fsm = finite_state_machine<emb::typelist<idle>>;
+
+template<bool ConstAccess, bool Entry, bool Exit>
+struct owner {
+  fsm::state_storage path;
+  friend constexpr auto& state_of(owner& c)
+  {
+    return c.path;
+  }
+  friend constexpr auto const& state_of(owner const& c)
+    requires ConstAccess
+  {
+    return c.path;
+  }
+  friend constexpr void on_entry(owner&, idle&)
+    requires Entry
+  {
+  }
+  friend constexpr void on_exit(owner&, idle&)
+    requires Exit
+  {
+  }
+};
+
+template<typename C>
+concept startable = requires(C& ctx) { fsm::start(ctx, idle{}); };
+
+static_assert(startable<owner<true, true, true>>);
+static_assert(!startable<owner<false, true, true>>);
+static_assert(!startable<owner<true, false, true>>);
+static_assert(!startable<owner<true, true, false>>);
+
+} // namespace actions
 } // namespace

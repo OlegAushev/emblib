@@ -137,4 +137,56 @@ constexpr bool execution()
 static_assert(execution<flat>());
 static_assert(execution<nested>());
 
+// A second, unrelated context uses the same machine and a different set of
+// handlers. The leaf and root must receive the very same event object.
+struct relay {
+  nested::state_storage current;
+  context<nested> receiver;
+  tick const* seen = nullptr;
+
+  friend constexpr auto& state_of(relay& r)
+  {
+    return r.current;
+  }
+  friend constexpr auto const& state_of(relay const& r)
+  {
+    return r.current;
+  }
+};
+
+constexpr void on_entry(relay&, root&) {}
+constexpr void on_exit(relay&, root&) {}
+constexpr void on_entry(relay&, leaf&) {}
+constexpr void on_exit(relay&, leaf&) {}
+
+constexpr propagate_t on_event(relay& r, leaf&, tick const& e)
+{
+  r.seen = &e;
+  return {};
+}
+void on_event(relay&, leaf&, tick&) = delete;
+void on_event(relay&, leaf&, tick&&) = delete;
+
+constexpr no_transition_t on_event(relay& r, root&, tick const& e)
+{
+  if (r.seen != &e) return {};
+  if (!state_of(r.receiver).active()) nested::start(r.receiver);
+  nested::dispatch(r.receiver, e);
+  r.seen = nullptr;
+  return {};
+}
+
+constexpr bool forward_event()
+{
+  relay r;
+  nested::start(r);
+  tick event;
+  nested::dispatch(r, event);
+  nested::dispatch(r, tick{});
+  nested::stop(r.receiver);
+  nested::stop(r);
+  return r.receiver.calls == 8 && !r.seen;
+}
+static_assert(forward_event());
+
 } // namespace

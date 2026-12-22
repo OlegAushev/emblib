@@ -164,15 +164,18 @@ private:
 
   // Leaves inheriting a handler share the same table entry point, including
   // explicit propagation. The two-argument ADL overload follows the root.
+  // Deduce nullptr_t for an unhandled event: comparing instrumented function
+  // addresses with nullptr need not be a constant expression on GCC.
   template<typename State, typename Context, typename Event>
-  static consteval handler<Context, Event> handler_for()
+  static consteval auto handler_for()
   {
     if constexpr (std::same_as<State, void>) {
       if constexpr (has_handler<Context, Event>) {
         return [](Context& ctx, state_storage&, Event const& e) static
                    -> next_state_type { return on_event(ctx, e); };
       }
-      return nullptr;
+      else
+        return nullptr;
     }
     else {
       using parent = typename Layout::template parent<State>;
@@ -183,7 +186,7 @@ private:
           next_state_type next = on_event(ctx, path.template get<State>(), e);
           if constexpr (Layout::hierarchical) {
             constexpr auto up = handler_for<parent, Context, Event>();
-            if constexpr (up != nullptr) {
+            if constexpr (!std::is_null_pointer_v<decltype(up)>) {
               if (std::holds_alternative<propagate_t>(next))
                 return up(ctx, path, e);
             }
@@ -255,14 +258,16 @@ public:
   template<context_for<state_storage> Context, typename Event>
     requires has_actions<Context>
           && (valid_results<next_state_type, Context, Event>(nodes{}))
-          && ((handler_for<Leaves, Context, Event>() != nullptr) && ...)
+          && (!std::is_null_pointer_v<
+                  decltype(handler_for<Leaves, Context, Event>())>
+              && ...)
   static constexpr void dispatch(Context& ctx, Event const& event)
   {
     auto& path = state_of(ctx);
     execution_guard guard(path.executing_);
     if (!path.active()) EMB_PANIC("fsm: dispatch while inactive");
-    static constexpr std::array handlers{
-        handler_for<Leaves, Context, Event>()...};
+    static constexpr std::array<handler<Context, Event>, sizeof...(Leaves)>
+        handlers{handler_for<Leaves, Context, Event>()...};
     auto const handle = handlers[path.leaf_.index() - 1];
     apply(ctx, path, handle(ctx, path, event));
   }
