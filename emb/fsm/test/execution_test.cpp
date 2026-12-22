@@ -51,6 +51,12 @@ struct machine : Base<machine<Base>> {
 
   constexpr machine() : Base<machine>(leaf{}) {}
 
+  // A check outside the context would also reject protected storage.
+  static consteval bool can_replace_state()
+  {
+    return requires(machine& m) { m.state_.template emplace<leaf>(); };
+  }
+
   constexpr void invoke(operation op)
   {
     switch (op) {
@@ -107,7 +113,13 @@ constexpr bool execution()
   static_assert(guarded<M, start>);
   static_assert(guarded<M, stop>);
 
+  static_assert(!M::can_replace_state());
   M a, b;
+  static_assert(
+      std::is_same_v<decltype(a.state()), typename M::state_type const&>);
+  a.visit(
+      [](auto& s) { static_assert(std::is_same_v<decltype(s), leaf const&>); });
+
   a.target = &b;
   a.inner = dispatch;
   a.invoke(dispatch);

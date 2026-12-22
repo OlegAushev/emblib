@@ -11,7 +11,15 @@
 #include <utility>
 #include <variant>
 
-namespace emb::fsm::detail {
+namespace emb::fsm {
+
+template<typename Derived, typename StateList>
+class finite_state_machine;
+
+template<typename Derived, typename Tree>
+class hierarchical_state_machine;
+
+namespace detail {
 
 template<typename State, typename Context>
 concept entry_action = requires(Context& ctx) {
@@ -167,8 +175,6 @@ public:
   using context_type = Derived;
   using state_type = std::variant<States...>;
 protected:
-  state_type state_;
-
   template<listed_in<state_list> State>
   constexpr explicit machine_base(State&& initial_state)
       : state_(std::in_place_type<State>, std::forward<State>(initial_state))
@@ -206,9 +212,17 @@ public:
     return visit([]<typename S>(S const&) { return S::id; });
   }
 private:
+  // A derived context must not bypass exit and entry by replacing the leaf.
+  template<typename, typename>
+  friend class ::emb::fsm::finite_state_machine;
+  template<typename, typename>
+  friend class ::emb::fsm::hierarchical_state_machine;
+
+  state_type state_;
   bool executing_ = false;
 };
 
-} // namespace emb::fsm::detail
+} // namespace detail
+} // namespace emb::fsm
 
 #endif
