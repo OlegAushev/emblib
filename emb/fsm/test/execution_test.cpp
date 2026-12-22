@@ -1,135 +1,140 @@
 #include <emb/fsm/fsm.hpp>
 #include <emb/fsm/hfsm.hpp>
 
-#include <type_traits>
-
 namespace {
 
 using namespace emb::fsm;
-
 enum class operation {
   dispatch,
   start,
   stop
 };
-
-struct tick {};
-
-struct root {
-  static constexpr void on_entry(auto&) {}
-  static constexpr void on_exit(auto&) {}
+struct tick {
+  constexpr tick() = default;
+  tick(tick const&) = delete;
 };
-
+struct root {};
 struct leaf {
   static constexpr int id = 1;
-  static constexpr void on_entry(auto& m)
-  {
-    m.callback();
-  }
-  static constexpr void on_exit(auto& m)
-  {
-    m.callback();
-  }
-  static constexpr auto on_event(auto& m, tick const&)
-  {
-    m.callback();
-    return m.template transition_to<leaf>();
-  }
 };
 
-template<typename M>
-using flat = finite_state_machine<M, emb::typelist<leaf>>;
-template<typename M>
-using nested = hierarchical_state_machine<M, composite<root, initial<leaf>>>;
+using flat = finite_state_machine<emb::typelist<leaf>>;
+using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
 
-template<template<typename> typename Base>
-struct machine : Base<machine<Base>> {
-  machine* target = nullptr;
+template<typename M>
+struct context {
+  typename M::state_storage path;
+  context* target = nullptr;
   operation inner{};
   int trigger = 1;
   int calls = 0;
 
-  constexpr machine() : Base<machine>(leaf{}) {}
-
-  // A check outside the context would also reject protected storage.
-  static consteval bool can_replace_state()
+  friend constexpr auto& state_of(context& c)
   {
-    return requires(machine& m) { m.state_.template emplace<leaf>(); };
+    return c.path;
+  }
+  friend constexpr auto const& state_of(context const& c)
+  {
+    return c.path;
   }
 
   constexpr void invoke(operation op)
   {
     switch (op) {
     case operation::dispatch:
-      this->dispatch(tick{});
+      M::dispatch(*this, tick{});
       break;
     case operation::start:
-      this->start_fsm();
+      M::start(*this, leaf{});
       break;
     case operation::stop:
-      this->stop_fsm();
+      M::stop(*this);
       break;
     }
   }
 
   constexpr void callback()
   {
-    if (this->template in_state<leaf>() && this->state_id() == leaf::id)
-      ++calls;
+    if (path.template is<leaf>() && path.id() == leaf::id) ++calls;
     // Only attempt one nested call. Without a guard it would finish normally.
     if (target && calls == trigger) target->invoke(inner);
   }
+
+  friend constexpr void on_entry(context&, root&) {}
+  friend constexpr void on_exit(context&, root&) {}
+  friend constexpr void on_entry(context& c, leaf&)
+  {
+    c.callback();
+  }
+  friend constexpr void on_exit(context& c, leaf&)
+  {
+    c.callback();
+  }
+  friend constexpr auto on_event(context& c, leaf&, tick const&)
+  {
+    c.callback();
+    return M::template transition_to<leaf>();
+  }
 };
 
-template<typename M>
-constexpr bool reenter(operation outer, operation inner, int trigger)
+template<typename M, bool Active, operation Outer, operation Inner, int Trigger>
+constexpr bool run()
 {
-  M m;
-  m.target = &m;
-  m.inner = inner;
-  m.trigger = trigger;
-  m.invoke(outer);
+  context<M> c;
+  if constexpr (Active) c.invoke(operation::start);
+  c.calls = 0;
+  c.target = &c;
+  c.inner = Inner;
+  c.trigger = Trigger;
+  c.invoke(Outer);
   return true;
 }
 
-// Reaching EMB_PANIC prevents constant evaluation.
-template<typename M, operation Outer, operation Inner, int Trigger>
-concept allows_reentry = requires {
-  typename std::bool_constant<reenter<M>(Outer, Inner, Trigger)>;
+// Reaching EMB_PANIC prevents constant evaluation, including with NDEBUG.
+template<typename M,
+         bool Active,
+         operation Outer,
+         operation Inner = operation::dispatch,
+         int Trigger = 0>
+concept allowed = requires {
+  typename std::bool_constant<run<M, Active, Outer, Inner, Trigger>()>;
 };
 
 template<typename M, operation Outer, int Trigger = 1>
-constexpr bool guarded = !allows_reentry<M, Outer, operation::dispatch, Trigger>
-                      && !allows_reentry<M, Outer, operation::start, Trigger>
-                      && !allows_reentry<M, Outer, operation::stop, Trigger>;
+constexpr bool guarded =
+    !allowed<M, Outer != operation::start, Outer, operation::dispatch, Trigger>
+    && !allowed<M, Outer != operation::start, Outer, operation::start, Trigger>
+    && !allowed<M, Outer != operation::start, Outer, operation::stop, Trigger>;
 
 template<typename M>
 constexpr bool execution()
 {
   using enum operation;
-  static_assert(guarded<M, dispatch>);    // on_event
-  static_assert(guarded<M, dispatch, 2>); // on_exit
-  static_assert(guarded<M, dispatch, 3>); // on_entry
-  static_assert(guarded<M, start>);
-  static_assert(guarded<M, stop>);
-
-  static_assert(!M::can_replace_state());
-  M a, b;
+  static_assert(!allowed<M, false, dispatch> && !allowed<M, false, stop>);
+  static_assert(!allowed<M, true, start>);
+  static_assert(guarded<M, dispatch>
+                && guarded<M, dispatch, 2>
+                && guarded<M, dispatch, 3>);
+  static_assert(guarded<M, start> && guarded<M, stop>);
   static_assert(
-      std::is_same_v<decltype(a.state()), typename M::state_type const&>);
-  a.visit(
+      !requires(context<M>& c) { c.path.leaf_.template emplace<leaf>(); });
+  context<M> a, b;
+  a.invoke(start);
+  b.invoke(start);
+  a.path.visit(
       [](auto& s) { static_assert(std::is_same_v<decltype(s), leaf const&>); });
-
   a.target = &b;
-  a.inner = dispatch;
+  a.trigger = 2;
   a.invoke(dispatch);
-  if (a.calls != 3 || b.calls != 3) return false;
+  if (a.calls != 4 || b.calls != 4) return false;
   a.invoke(stop);
   a.invoke(start);
-  return a.calls == 5;
+  a.invoke(stop);
+  b.invoke(stop);
+  return a.calls == 7 && b.calls == 5;
 }
 
-static_assert(execution<machine<flat>>());
-static_assert(execution<machine<nested>>());
+static_assert(execution<flat>());
+static_assert(execution<nested>());
 
 } // namespace

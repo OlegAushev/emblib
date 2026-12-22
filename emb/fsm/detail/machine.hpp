@@ -2,140 +2,54 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/meta/typelist.hpp>
-#include <emb/panic.hpp>
-
-#include <array>
-#include <concepts>
-#include <type_traits>
-#include <utility>
-#include <variant>
+#include <emb/fsm/detail/state_storage.hpp>
 
 namespace emb::fsm {
 
-template<typename Derived, typename StateList>
-class finite_state_machine;
-
-template<typename Derived, typename Tree>
-class hierarchical_state_machine;
+struct no_transition_t {};
+struct propagate_t {};
 
 namespace detail {
 
-template<typename State, typename Context>
-concept entry_action = requires(Context& ctx) {
-  { State::on_entry(ctx) } -> std::same_as<void>;
+template<typename Context, typename Storage>
+concept context_for = requires(Context& ctx, Context const& c) {
+  { state_of(ctx) } -> std::same_as<Storage&>;
+  { state_of(c) } -> std::same_as<Storage const&>;
 };
 
-template<typename State, typename Context>
-concept exit_action = requires(Context& ctx) {
-  { State::on_exit(ctx) } -> std::same_as<void>;
+template<typename Context, typename State>
+concept state_actions = requires(Context& ctx, State& s) {
+  { on_entry(ctx, s) } -> std::same_as<void>;
+  { on_exit(ctx, s) } -> std::same_as<void>;
 };
-
-// Check each state separately so the diagnostic names the offending state.
-template<typename State, typename Context>
-consteval bool check_state_actions()
-{
-  static_assert(entry_action<State, Context>,
-                "every state must define static void on_entry(context&)");
-  static_assert(exit_action<State, Context>,
-                "every state must define static void on_exit(context&)");
-  return true;
-}
 
 template<typename Context, typename... States>
 consteval bool check_actions(typelist<States...>)
 {
-  return (check_state_actions<States, Context>() && ...);
+  return (state_actions<Context, States> && ...);
 }
 
-template<typename State>
-concept state_with_id = requires {
-  State::id;
-  requires std::integral<std::remove_cv_t<decltype(State::id)>>
-               || std::is_enum_v<std::remove_cv_t<decltype(State::id)>>;
-  requires requires {
-    std::integral_constant<decltype(State::id), State::id>{};
-  };
+// Only an absent overload permits fallback. A callable handler returning a
+// wrong type must reject dispatch, including handlers reached by propagation.
+template<typename Context, typename Event, typename... State>
+concept has_handler = requires(Context& ctx, Event const& e, State&... s) {
+  on_event(ctx, s..., e);
 };
 
-template<typename... States>
-consteval bool are_ids_unique()
+template<typename Result, typename Context, typename Event, typename... State>
+concept valid_handler = !has_handler<Context, Event, State...>
+                     || requires(Context& ctx, Event const& e, State&... s) {
+                          {
+                            on_event(ctx, s..., e)
+                          } -> std::convertible_to<Result>;
+                        };
+
+template<typename Result, typename Context, typename Event, typename... States>
+consteval bool valid_results(typelist<States...>)
 {
-  if constexpr (sizeof...(States) <= 1) {
-    return true;
-  }
-  else {
-    constexpr std::array ids = {States::id...};
-    for (auto i = 0uz; i < ids.size(); ++i) {
-      for (auto j = i + 1; j < ids.size(); ++j) {
-        if (ids[i] == ids[j]) {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
+  return valid_handler<Result, Context, Event>
+      && (valid_handler<Result, Context, Event, States> && ...);
 }
-
-template<typename... States>
-consteval bool check_state_ids()
-{
-  static_assert(sizeof...(States) > 0, "at least one state is required");
-  static_assert(
-      (state_with_id<States> && ...),
-      "every leaf must declare a static integral or enum constant id");
-  if constexpr (sizeof...(States) > 0 && (state_with_id<States> && ...)) {
-    using first = typelist_element_t<0, typelist<States...>>;
-    using id_type = std::remove_cv_t<decltype(first::id)>;
-    constexpr bool same_type =
-        (std::same_as<id_type, std::remove_cv_t<decltype(States::id)>> && ...);
-    static_assert(same_type, "all State::id values must have the same type");
-    if constexpr (same_type) {
-      static_assert(are_ids_unique<States...>(),
-                    "State::id values must be unique");
-    }
-  }
-  return true;
-}
-
-// Only an absent overload permits fallback. A callable overload with a bad
-// result must reject dispatch, even if another handler could take the event.
-template<typename State, typename Context, typename Event>
-concept has_state_handler = requires(Context& ctx, Event&& event) {
-  State::on_event(ctx, std::forward<Event>(event));
-};
-
-template<typename Context, typename Event>
-concept has_common_handler = requires(Context& ctx, Event&& event) {
-  on_event(ctx, std::forward<Event>(event));
-};
-
-template<typename State, typename Context, typename Event, typename Result>
-concept valid_state_result = requires(Context& ctx, Event&& event) {
-  {
-    State::on_event(ctx, std::forward<Event>(event))
-  } -> std::convertible_to<Result>;
-};
-
-template<typename Context, typename Event, typename Result>
-concept valid_common_result = requires(Context& ctx, Event&& event) {
-  { on_event(ctx, std::forward<Event>(event)) } -> std::convertible_to<Result>;
-};
-
-template<typename Context, typename Event, typename Result, typename... States>
-consteval bool valid_handler_results(typelist<States...>)
-{
-  return (!has_common_handler<Context, Event>
-          || valid_common_result<Context, Event, Result>)
-      && ((!has_state_handler<States, Context, Event>
-           || valid_state_result<States, Context, Event, Result>)
-          && ...);
-}
-
-template<typename List, typename... States>
-concept state_query = sizeof...(States) > 0
-                   && (listed_in<States, List> && ...)
-                   && duplicate_free_typelist<typelist<States...>>;
 
 // One guard spans the handler, state replacement and all exit/entry actions.
 class [[nodiscard]] execution_guard {
@@ -147,79 +61,211 @@ public:
     if (executing_) EMB_PANIC("fsm: recursive execution of the same machine");
     executing_ = true;
   }
-
   execution_guard(execution_guard const&) = delete;
   execution_guard& operator=(execution_guard const&) = delete;
-
   constexpr ~execution_guard()
   {
     executing_ = false;
   }
 };
 
-// Both machines store and expose just the active leaf. In particular, a
-// visitor and a command channel see exactly the types in state_list.
-template<typename Derived, typename StateList>
-class machine_base {
-  static_assert(typelist_specialization<StateList>,
-                "the state list must be emb::typelist<States...>");
-};
+// A flat layout has no parents, so each path walk reduces to one action.
+template<typename Layout, typename Leaves = typename Layout::leaves>
+class machine;
 
-template<typename Derived, typename... States>
-class machine_base<Derived, typelist<States...>> {
-  static_assert(check_state_ids<States...>());
-  static_assert((std::is_move_constructible_v<States> && ...),
-                "every leaf must be move-constructible");
+template<typename Layout, typename... Leaves>
+class machine<Layout, typelist<Leaves...>> {
+  using nodes = typename Layout::states;
+  template<typename Context>
+  static constexpr bool has_actions = check_actions<Context>(nodes{});
 public:
-  using state_list = typelist<States...>;
-  using context_type = Derived;
-  using state_type = std::variant<States...>;
-protected:
-  template<listed_in<state_list> State>
-  constexpr explicit machine_base(State&& initial_state)
-      : state_(std::in_place_type<State>, std::forward<State>(initial_state))
+  machine() = delete;
+  using state_list = typelist<Leaves...>;
+  using next_state_type = typename Layout::result;
+  using state_storage = storage<machine, Layout, state_list>;
+
+  template<listed_in<nodes> State, typename... Args>
+    requires std::constructible_from<typename Layout::template target<State>,
+                                     Args...>
+  [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
   {
+    using leaf = typename Layout::template target<State>;
+    return next_state_type(std::in_place_type<leaf>,
+                           std::forward<Args>(args)...);
   }
 
-  constexpr context_type& get_context()
+  [[nodiscard]] static constexpr next_state_type no_transition()
   {
-    return static_cast<context_type&>(*this);
+    return no_transition_t{};
   }
 
-  constexpr execution_guard guard_execution() noexcept
+  [[nodiscard]] static constexpr next_state_type propagate()
+    requires Layout::hierarchical
   {
-    return execution_guard(executing_);
-  }
-public:
-  machine_base(machine_base const&) = delete;
-  machine_base& operator=(machine_base const&) = delete;
-  machine_base(machine_base&&) = delete;
-  machine_base& operator=(machine_base&&) = delete;
-
-  [[nodiscard]] constexpr state_type const& state() const
-  {
-    return state_;
+    return propagate_t{};
   }
 
-  template<typename Visitor>
-  constexpr decltype(auto) visit(Visitor&& visitor) const
-  {
-    return std::visit(std::forward<Visitor>(visitor), state_);
-  }
-
-  [[nodiscard]] constexpr auto state_id() const
-  {
-    return visit([]<typename S>(S const&) { return S::id; });
-  }
 private:
-  // A derived context must not bypass exit and entry by replacing the leaf.
-  template<typename, typename>
-  friend class ::emb::fsm::finite_state_machine;
-  template<typename, typename>
-  friend class ::emb::fsm::hierarchical_state_machine;
+  // Stop below the first ancestor containing the other leaf (the LCA).
+  // Always visit the leaf itself, even on a self-transition. Zero denotes
+  // the inactive slot at startup or shutdown.
+  template<typename S, bool Entering, typename Action>
+  static constexpr void walk(std::size_t other, Action const& action)
+  {
+    if constexpr (!Entering) action.template operator()<S>();
+    using parent = typename Layout::template parent<S>;
+    if constexpr (!std::same_as<parent, void>) {
+      if (!Layout::template contains<parent>(other))
+        walk<parent, Entering>(other, action);
+    }
+    if constexpr (Entering) action.template operator()<S>();
+  }
 
-  state_type state_;
-  bool executing_ = false;
+  template<typename Leaf, typename Context>
+  static constexpr void leave_path(Context& ctx,
+                                   state_storage& path,
+                                   std::size_t to)
+  {
+    // Every exit action can still inspect the entire old path.
+    walk<Leaf, false>(to, [&]<typename S> {
+      on_exit(ctx, path.template get<S>());
+    });
+    walk<Leaf, false>(to, [&]<typename S> {
+      path.template slot<S>().template emplace<0>();
+    });
+  }
+
+  template<typename Context>
+  static constexpr void leave(Context& ctx, state_storage& path, std::size_t to)
+  {
+    // Separate source and target dispatch avoids instantiating all pairs.
+    static constexpr std::array exits{&leave_path<Leaves, Context>...};
+    exits[path.leaf_.index() - 1](ctx, path, to);
+  }
+
+  template<typename Leaf, typename Context, typename... Args>
+  static constexpr void
+  enter(Context& ctx, state_storage& path, std::size_t from, Args&&... args)
+  {
+    // Construct the entire new path before the first entry action.
+    walk<Leaf, true>(from, [&]<typename S> {
+      if constexpr (std::same_as<S, Leaf>)
+        path.leaf_.template emplace<S>(std::forward<Args>(args)...);
+      else
+        path.template slot<S>().template emplace<S>();
+    });
+    walk<Leaf, true>(from, [&]<typename S> {
+      on_entry(ctx, path.template get<S>());
+    });
+  }
+
+  template<typename Context, typename Event>
+  using handler = next_state_type (*)(Context&, state_storage&, Event const&);
+
+  // Leaves inheriting a handler share the same table entry point, including
+  // explicit propagation. The two-argument ADL overload follows the root.
+  template<typename State, typename Context, typename Event>
+  static consteval handler<Context, Event> handler_for()
+  {
+    if constexpr (std::same_as<State, void>) {
+      if constexpr (has_handler<Context, Event>) {
+        return [](Context& ctx, state_storage&, Event const& e) static
+                   -> next_state_type { return on_event(ctx, e); };
+      }
+      return nullptr;
+    }
+    else {
+      using parent = typename Layout::template parent<State>;
+      if constexpr (has_handler<Context, Event, State>) {
+        return [](Context& ctx,
+                  state_storage& path,
+                  Event const& e) static -> next_state_type {
+          next_state_type next = on_event(ctx, path.template get<State>(), e);
+          if constexpr (Layout::hierarchical) {
+            constexpr auto up = handler_for<parent, Context, Event>();
+            if constexpr (up != nullptr) {
+              if (std::holds_alternative<propagate_t>(next))
+                return up(ctx, path, e);
+            }
+          }
+          return next;
+        };
+      }
+      else
+        return handler_for<parent, Context, Event>();
+    }
+  }
+
+  template<typename Context>
+  static constexpr void apply(Context& ctx,
+                              state_storage& path,
+                              next_state_type&& next)
+  {
+    std::visit(
+        [&]<typename Target>(Target&& target) {
+          if constexpr (listed_in<Target, state_list>) {
+            auto const from = path.leaf_.index();
+            leave(ctx, path, 1 + typelist_index_v<Target, state_list>);
+            enter<Target>(ctx, path, from, std::move(target));
+          }
+        },
+        std::move(next));
+  }
+public:
+  template<listed_in<state_list> Leaf,
+           context_for<state_storage> Context,
+           typename... Args>
+    requires has_actions<Context> && std::constructible_from<Leaf, Args...>
+  static constexpr void start(Context& ctx, Args&&... args)
+  {
+    auto& path = state_of(ctx);
+    execution_guard guard(path.executing_);
+    if (path.active()) EMB_PANIC("fsm: already active");
+    enter<Leaf>(ctx, path, 0, std::forward<Args>(args)...);
+  }
+
+  template<context_for<state_storage> Context, typename State>
+    requires has_actions<Context>
+          && listed_in<std::remove_cvref_t<State>, state_list>
+          && std::constructible_from<std::remove_cvref_t<State>, State>
+  static constexpr void start(Context& ctx, State&& state)
+  {
+    start<std::remove_cvref_t<State>>(ctx, std::forward<State>(state));
+  }
+
+  template<context_for<state_storage> Context>
+    requires has_actions<Context>
+          && Layout::hierarchical
+          && std::default_initializable<typename Layout::initial_state>
+  static constexpr void start(Context& ctx)
+  {
+    start<typename Layout::initial_state>(ctx);
+  }
+
+  template<context_for<state_storage> Context>
+    requires has_actions<Context>
+  static constexpr void stop(Context& ctx)
+  {
+    auto& path = state_of(ctx);
+    execution_guard guard(path.executing_);
+    if (!path.active()) EMB_PANIC("fsm: stop while inactive");
+    leave(ctx, path, 0);
+  }
+
+  template<context_for<state_storage> Context, typename Event>
+    requires has_actions<Context>
+          && (valid_results<next_state_type, Context, Event>(nodes{}))
+          && ((handler_for<Leaves, Context, Event>() != nullptr) && ...)
+  static constexpr void dispatch(Context& ctx, Event const& event)
+  {
+    auto& path = state_of(ctx);
+    execution_guard guard(path.executing_);
+    if (!path.active()) EMB_PANIC("fsm: dispatch while inactive");
+    static constexpr std::array handlers{
+        handler_for<Leaves, Context, Event>()...};
+    auto const handle = handlers[path.leaf_.index() - 1];
+    apply(ctx, path, handle(ctx, path, event));
+  }
 };
 
 } // namespace detail

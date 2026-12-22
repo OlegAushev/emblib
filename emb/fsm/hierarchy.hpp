@@ -2,8 +2,9 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/meta/typelist.hpp>
+#include <emb/fsm/detail/machine.hpp>
 
+#include <algorithm>
 #include <variant>
 
 namespace emb::fsm {
@@ -16,9 +17,6 @@ struct composite {};
 
 template<typename Child>
 struct initial {};
-
-struct no_transition_t {};
-struct propagate_t {};
 
 namespace detail {
 
@@ -40,8 +38,10 @@ using join_t = typename join<Lists...>::type;
 
 // Preorder keeps the leaves of any subtree contiguous in the state variant.
 // No node or parent pointer is stored in the machine.
-template<typename State, typename Parent>
+template<typename State, typename Parent, std::size_t Depth = 0>
 struct node {
+  static constexpr auto depth = Depth;
+  static constexpr bool branch = false;
   using state = State;
   using parent = Parent;
   using nodes = typelist<node>;
@@ -50,23 +50,28 @@ struct node {
   using marked = typelist<>;
 };
 
-template<typename Child, typename Parent>
-struct node<initial<Child>, Parent> : node<Child, Parent> {
-  static_assert(node<Child, Parent>::marked::size == 0,
+template<typename Child, typename Parent, std::size_t Depth>
+struct node<initial<Child>, Parent, Depth> : node<Child, Parent, Depth> {
+  static_assert(node<Child, Parent, Depth>::marked::size == 0,
                 "initial cannot be nested directly in initial");
-  using marked = typelist<typename node<Child, Parent>::initial_leaf>;
+  using marked = typelist<typename node<Child, Parent, Depth>::initial_leaf>;
 };
 
-template<typename State, typename... Children, typename Parent>
-struct node<composite<State, Children...>, Parent> {
+template<typename State,
+         typename... Children,
+         typename Parent,
+         std::size_t Depth>
+struct node<composite<State, Children...>, Parent, Depth> {
+  static constexpr auto depth = Depth;
+  static constexpr bool branch = true;
   static_assert(!std::same_as<State, void>, "void denotes the root's parent");
   using state = State;
   using parent = Parent;
-  using nodes =
-      join_t<typelist<node>, typename node<Children, State>::nodes...>;
-  using leaves = join_t<typename node<Children, State>::leaves...>;
+  using nodes = join_t<typelist<node>,
+                       typename node<Children, State, Depth + 1>::nodes...>;
+  using leaves = join_t<typename node<Children, State, Depth + 1>::leaves...>;
   using marked = typelist<>;
-  using targets = join_t<typename node<Children, State>::marked...>;
+  using targets = join_t<typename node<Children, State, Depth + 1>::marked...>;
   static_assert(targets::size == 1,
                 "a composite must have exactly one initial child");
   using initial_leaf = typelist_element_t<0, targets>;
@@ -74,6 +79,9 @@ struct node<composite<State, Children...>, Parent> {
 
 template<typename Nodes>
 struct node_index;
+
+template<typename... States>
+auto level_slot(typelist<States...>) -> std::variant<std::monostate, States...>;
 
 template<typename... Nodes>
 struct node_index<typelist<Nodes...>> {
@@ -84,6 +92,21 @@ struct node_index<typelist<Nodes...>> {
   template<listed_in<states> State>
   using lookup =
       typelist_element_t<typelist_index_v<State, states>, typelist<Nodes...>>;
+
+  // Nodes of equal depth are mutually exclusive. All leaves share a
+  // separate slot, even when the tree is unbalanced.
+  template<std::size_t Depth>
+  using level =
+      join_t<std::conditional_t<Nodes::branch && Nodes::depth == Depth,
+                                typelist<typename Nodes::state>,
+                                typelist<>>...>;
+
+  template<std::size_t... I>
+  static auto slots(std::index_sequence<I...>)
+      -> std::tuple<decltype(level_slot(level<I>{}))...>;
+
+  using levels =
+      decltype(slots(std::make_index_sequence<std::max({Nodes::depth...})>{}));
 };
 
 template<typename Tree>

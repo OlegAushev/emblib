@@ -65,28 +65,16 @@ struct log {
 
 template<char Enter, char Exit>
 struct actions {
-  static constexpr void on_entry(machine&);
-  static constexpr void on_exit(machine&);
+  static constexpr char entry = Enter;
+  static constexpr char exit = Exit;
 };
 
-struct root : actions<'P', 'p'> {
-  static constexpr result on_event(machine const&, run const&);
-  static constexpr result on_event(machine const&, restart const&);
-  static constexpr result on_event(machine&, cancel const&);
-  static constexpr propagate_t on_event(machine&, bubble const&);
-};
+struct root : actions<'P', 'p'> {};
 
 struct running : actions<'R', 'r'> {
-  running() = delete; // A transition to running constructs warm instead.
-  static constexpr no_transition_t on_event(machine&, run const&)
-  {
-    return {};
-  }
-  static constexpr result on_event(machine&, cancel const&);
-  static constexpr no_transition_t on_event(machine&, partial const&)
-  {
-    return {};
-  }
+  constexpr running() = default;
+  running(running&&) = delete;
+  int count = 0;
 };
 
 struct starting : actions<'S', 's'> {};
@@ -97,109 +85,107 @@ struct leaf : actions<Enter, Exit> {
   using source = command_source;
 };
 
-struct idle : leaf<0, 'I', 'i'> {
-  static constexpr result on_event(machine&, advance const&);
-};
-
-struct warm : leaf<1, 'W', 'w'> {
-  static constexpr result on_event(machine&, advance const&);
-  static constexpr result on_event(machine&, cancel const&);
-};
-
-struct ready : leaf<2, 'D', 'd'> {
-  static constexpr result on_event(machine&, advance const&);
-};
+struct idle : leaf<0, 'I', 'i'> {};
+struct warm : leaf<1, 'W', 'w'> {};
+struct ready : leaf<2, 'D', 'd'> {};
 
 struct active : leaf<3, 'A', 'a'> {
   int const power;
   constexpr explicit active(int p) : power(p) {}
   explicit active(active&&) = default;
-  static constexpr result on_event(machine&, run const&);
-  static constexpr result on_event(machine const&, restart const&);
 };
 
-struct machine : hierarchical_state_machine<machine, tree> {
+using fsm = hierarchical_state_machine<tree>;
+struct machine {
   log& trace;
-  constexpr explicit machine(log& l) : trace(l)
+  fsm::state_storage path{};
+  friend constexpr auto& state_of(machine& m)
   {
-    start_fsm();
+    return m.path;
   }
-  constexpr machine(log& l, active a) : fsm_type(std::move(a)), trace(l)
+  friend constexpr auto const& state_of(machine const& m)
   {
-    start_fsm();
-  }
-  constexpr ~machine()
-  {
-    stop_fsm();
+    return m.path;
   }
 };
 
-template<char Enter, char Exit>
-constexpr void actions<Enter, Exit>::on_entry(machine& m)
+template<typename S>
+constexpr void on_entry(machine& m, S&)
 {
-  m.trace.add(Enter);
+  m.trace.add(S::entry);
 }
 
-template<char Enter, char Exit>
-constexpr void actions<Enter, Exit>::on_exit(machine& m)
+template<typename S>
+constexpr void on_exit(machine& m, S&)
 {
-  m.trace.add(Exit);
+  m.trace.add(S::exit);
 }
 
-constexpr result root::on_event(machine const&, run const&)
+constexpr result on_event(machine const&, root&, run const&)
 {
-  return machine::transition_to<running>();
+  return fsm::transition_to<running>();
 }
 
-constexpr result root::on_event(machine const&, restart const&)
+constexpr result on_event(machine const&, root&, restart const&)
 {
-  return machine::transition_to<root>();
+  return fsm::transition_to<root>();
 }
 
-constexpr result active::on_event(machine const&, restart const&)
+constexpr no_transition_t on_event(machine&, running& s, run const&)
 {
-  return machine::transition_to<running>();
+  ++s.count;
+  return {};
 }
 
-constexpr result idle::on_event(machine&, advance const&)
+constexpr no_transition_t on_event(machine&, running&, partial const&)
+{
+  return {};
+}
+
+constexpr result on_event(machine const&, active&, restart const&)
+{
+  return fsm::transition_to<running>();
+}
+
+constexpr result on_event(machine&, idle&, advance const&)
 {
   return ready{};
 }
 
-constexpr result warm::on_event(machine&, advance const&)
+constexpr result on_event(machine&, warm&, advance const&)
 {
   return ready{};
 }
 
-constexpr result ready::on_event(machine&, advance const&)
+constexpr result on_event(machine&, ready&, advance const&)
 {
-  return machine::transition_to<active>(42);
+  return fsm::transition_to<active>(42);
 }
 
-constexpr result active::on_event(machine& m, run const&)
+constexpr result on_event(machine&, active& s, run const&)
 {
-  return m.transition_to<active>(std::get<active>(m.state()).power + 1);
+  return fsm::transition_to<active>(s.power + 1);
 }
 
-constexpr result warm::on_event(machine& m, cancel const& e)
+constexpr result on_event(machine& m, warm&, cancel const& e)
 {
   m.trace.add('1');
-  return e.enabled ? m.propagate() : m.no_transition();
+  return e.enabled ? fsm::propagate() : fsm::no_transition();
 }
 
-constexpr result running::on_event(machine& m, cancel const&)
+constexpr result on_event(machine& m, running&, cancel const&)
 {
   m.trace.add('2');
   return propagate_t{};
 }
 
-constexpr result root::on_event(machine& m, cancel const&)
+constexpr result on_event(machine& m, root&, cancel const&)
 {
   m.trace.add('3');
-  return m.propagate();
+  return fsm::propagate();
 }
 
-constexpr propagate_t root::on_event(machine& m, bubble const&)
+constexpr propagate_t on_event(machine& m, root&, bubble const&)
 {
   m.trace.add('B');
   return {};
@@ -216,17 +202,16 @@ constexpr result on_event(machine const&, advance const&)
   return {};
 }
 
-using fsm = machine::fsm_type;
 static_assert(!std::is_default_constructible_v<fsm>);
 static_assert(!std::is_constructible_v<fsm, active>);
-static_assert(!std::is_copy_constructible_v<fsm>);
-static_assert(!std::is_move_constructible_v<fsm>);
-static_assert(!std::is_copy_assignable_v<fsm>);
-static_assert(!std::is_move_assignable_v<fsm>);
-static_assert(!std::is_assignable_v<fsm&, active>);
+static_assert(!std::is_copy_constructible_v<fsm::state_storage>);
+static_assert(!std::is_move_constructible_v<fsm::state_storage>);
+static_assert(!std::is_copy_assignable_v<fsm::state_storage>);
+static_assert(!std::is_move_assignable_v<fsm::state_storage>);
+static_assert(!std::is_assignable_v<fsm::state_storage&, active>);
 
-static_assert(std::same_as<machine::state_list,
-                           emb::typelist<idle, active, ready, warm>>);
+static_assert(
+    std::same_as<fsm::state_list, emb::typelist<idle, active, ready, warm>>);
 static_assert(std::same_as<parent_t<tree, root>, void>);
 static_assert(std::same_as<parent_t<tree, warm>, starting>);
 static_assert(std::same_as<initial_leaf_t<tree, running>, warm>);
@@ -234,10 +219,11 @@ static_assert(std::same_as<initial_leaf_t<tree, active>, active>);
 static_assert(command::deliverable<channel, machine>);
 
 template<typename... S>
-concept query = requires(machine const& m) { m.in_state<S...>(); };
+concept query = requires(machine const& m) { m.path.is_any_of<S...>(); };
 
 template<typename E>
-concept dispatchable = requires(machine& m, E const& e) { m.dispatch(e); };
+concept dispatchable =
+    requires(machine& m, E const& e) { fsm::dispatch(m, e); };
 
 static_assert(query<idle, starting, root>);
 static_assert(!query<> && !query<running, running> && !query<warm, unknown>);
@@ -245,7 +231,7 @@ static_assert(!dispatchable<unknown> && !dispatchable<partial>);
 
 template<typename State, typename... Args>
 concept can_request =
-    requires(Args... args) { machine::transition_to<State>(args...); };
+    requires(Args... args) { fsm::transition_to<State>(args...); };
 
 static_assert(can_request<active, int> && !can_request<active>);
 static_assert(can_request<running> && !can_request<running, int>);
@@ -254,31 +240,37 @@ constexpr bool paths()
 {
   log l;
   {
-    machine m(l);
-    if (l.read() != "PI" || m.state_id() != 0) return false;
+    machine m{l};
+    fsm::start(m);
+    if (l.read() != "PI" || m.path.id() != 0) return false;
     command::deliver<channel>(m);
-    if (l.read() != "iRSW" || m.state_id() != 1) return false;
-    if (!m.in_state<root>()
-        || !m.in_state<running>()
-        || !m.in_state<starting, idle>()
-        || !m.in_state<warm>()
-        || m.in_state<ready, active>())
+    if (l.read() != "iRSW" || m.path.id() != 1) return false;
+    if (!m.path.is<root>()
+        || !m.path.is<running>()
+        || !m.path.is_any_of<starting, idle>()
+        || !m.path.is<warm>()
+        || m.path.is_any_of<ready, active>())
       return false;
-    m.dispatch(run{}); // consumed by running
-    m.dispatch(advance{});
-    if (l.read() != "wD" || !m.in_state<ready>()) return false;
-    m.dispatch(advance{});
-    if (l.read() != "dsA" || std::get<active>(m.state()).power != 42)
-      return false;
+    auto* session = m.path.get_if<running>();
+    fsm::dispatch(m, run{}); // consumed by running
+    fsm::dispatch(m, advance{});
+    if (l.read() != "wD" || !m.path.is<ready>()) return false;
+    fsm::dispatch(m, advance{});
+    if (l.read() != "dsA" || m.path.get<active>().power != 42) return false;
     command::deliver<channel>(m);
-    if (l.read() != "aA" || std::get<active>(m.state()).power != 43)
+    if (l.read() != "aA" || m.path.get<active>().power != 43) return false;
+    fsm::dispatch(m, restart{}); // active targets its ancestor running
+    if (session != m.path.get_if<running>() || session->count != 1)
       return false;
-    m.dispatch(restart{}); // active targets its ancestor running
     if (l.read() != "aSW") return false;
-    m.dispatch(restart{}); // warm inherits the root's restart
+    fsm::dispatch(m, restart{}); // warm inherits the root's restart
     if (l.read() != "wsrI") return false;
-    m.dispatch(advance{});
+    if (m.path.get_if<running>()) return false;
+    fsm::dispatch(m, advance{});
+    if (m.path.get<running>().count != 0) return false;
     if (l.read() != "iRSD") return false;
+    fsm::stop(m);
+    if (m.path.active() || m.path.is<root>()) return false;
   }
   return l.read() == "dsrp";
 }
@@ -286,15 +278,19 @@ constexpr bool paths()
 constexpr bool propagation()
 {
   log l;
-  machine m(l);
-  m.dispatch(run{});
+  machine m{l};
+  fsm::start(m);
+  fsm::dispatch(m, run{});
   l.read();
-  m.dispatch(cancel{false});
-  if (l.read() != "1" || !m.in_state<warm>()) return false;
-  m.dispatch(bubble{}); // propagate past the root without a common handler
-  if (l.read() != "B" || !m.in_state<warm>()) return false;
-  m.dispatch(cancel{true});
-  return l.read() == "1234wsrI" && m.in_state<idle>();
+  fsm::dispatch(m, cancel{false});
+  if (l.read() != "1" || !m.path.is<warm>()) return false;
+  fsm::dispatch(m,
+                bubble{}); // propagate past the root without a common handler
+  if (l.read() != "B" || !m.path.is<warm>()) return false;
+  fsm::dispatch(m, cancel{true});
+  if (l.read() != "1234wsrI" || !m.path.is<idle>()) return false;
+  fsm::stop(m);
+  return true;
 }
 
 static_assert(paths());
@@ -305,13 +301,127 @@ static_assert(propagation());
 constexpr bool explicit_start()
 {
   log l;
-  machine m(l, active{7});
-  if (l.read() != "PRA" || std::get<active>(m.state()).power != 7) return false;
-  m.dispatch(advance{});    // common handler, read-only context
-  m.dispatch(cancel{true}); // inherited handler, mutable context
-  return l.read() == "234arI" && m.in_state<idle>();
+  machine m{l};
+  fsm::start(m, active{7});
+  if (l.read() != "PRA" || m.path.get<active>().power != 7) return false;
+  fsm::dispatch(m, advance{});    // common handler, read-only context
+  fsm::dispatch(m, cancel{true}); // inherited handler, mutable context
+  if (l.read() != "234arI" || !m.path.is<idle>()) return false;
+  fsm::stop(m);
+  return true;
 }
 
 static_assert(explicit_start());
+
+namespace lifetime {
+
+struct top {};
+template<char Destruction>
+struct branch {
+  log* trace = nullptr;
+  constexpr ~branch()
+  {
+    if (trace) trace->add(Destruction);
+  }
+};
+using left = branch<'L'>;
+using right = branch<'R'>;
+
+struct child {
+  static constexpr int id = 0;
+  log* trace = nullptr;
+  constexpr ~child()
+  {
+    if (trace) trace->add('D');
+  }
+};
+struct other {
+  static constexpr int id = 1;
+  log* trace;
+  constexpr explicit other(log& l) : trace(&l) {}
+  constexpr other(other&& o) : trace(std::exchange(o.trace, nullptr)) {}
+  constexpr ~other()
+  {
+    if (trace) trace->add('E');
+  }
+};
+using graph = composite<top,
+                        initial<composite<left, initial<child>>>,
+                        composite<right, initial<other>>>;
+using model = hierarchical_state_machine<graph>;
+struct ctx {
+  model::state_storage path;
+  log trace;
+  friend constexpr auto& state_of(ctx& c)
+  {
+    return c.path;
+  }
+  friend constexpr auto const& state_of(ctx const& c)
+  {
+    return c.path;
+  }
+};
+
+constexpr void on_entry(ctx& c, top&)
+{
+  if (c.path.id() == 0 && c.path.is<left>() && c.path.get_if<child>())
+    c.trace.add('T');
+}
+constexpr void on_entry(ctx& c, left& s)
+{
+  s.trace = &c.trace;
+  c.path.get<child>().trace = &c.trace;
+}
+constexpr void on_entry(ctx&, child&) {}
+constexpr void on_exit(ctx& c, child&)
+{
+  c.trace.add('a');
+}
+constexpr void on_exit(ctx& c, left&)
+{
+  if (c.path.get<child>().trace == &c.trace && c.path.id() == 0)
+    c.trace.add('b');
+}
+constexpr void on_entry(ctx& c, right& s)
+{
+  s.trace = &c.trace;
+  if (c.path.id() == 1
+      && !c.path.is<left>()
+      && c.path.get<other>().trace == s.trace)
+    c.trace.add('c');
+}
+constexpr void on_entry(ctx& c, other&)
+{
+  c.trace.add('d');
+}
+constexpr void on_exit(ctx& c, other&)
+{
+  c.trace.add('e');
+}
+constexpr void on_exit(ctx& c, right&)
+{
+  c.trace.add('f');
+}
+constexpr void on_exit(ctx& c, top&)
+{
+  if (c.path.id() == 1 && c.path.is<right>() && c.path.is<other>())
+    c.trace.add('g');
+}
+constexpr auto on_event(ctx& c, advance const&)
+{
+  return model::transition_to<right>(c.trace);
+}
+constexpr bool phases()
+{
+  ctx c;
+  model::start(c);
+  model::dispatch(c, advance{});
+  model::stop(c);
+  return c.trace.read() == "TabDLcdefgER"
+      && !c.path.active()
+      && !c.path.is<top>();
+}
+static_assert(phases());
+} // namespace lifetime
 
 } // namespace

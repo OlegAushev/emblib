@@ -22,7 +22,10 @@ using emb::fsm::command::readable;
 using emb::fsm::command::some_channel;
 
 // the pedal, which the controls read
-enum class gear { neutral, forward };
+enum class gear {
+  neutral,
+  forward
+};
 
 // ---- events ----------------------------------------------------------------
 
@@ -123,12 +126,11 @@ struct limiter_control {
 struct parked;
 struct rolling;
 
-using next = std::optional<std::variant<parked, rolling>>;
+using machine = emb::fsm::finite_state_machine<emb::typelist<parked, rolling>>;
+using next = machine::next_state_type;
 
 struct parked {
   static constexpr int id = 0;
-  static constexpr void on_entry(vehicle&) {}
-  static constexpr void on_exit(vehicle&) {}
   using gear_control = driver_control;
   using speed_control = idle_control;
   using limit_control = limiter_control;
@@ -137,8 +139,6 @@ struct parked {
 
 struct rolling {
   static constexpr int id = 1;
-  static constexpr void on_entry(vehicle&) {}
-  static constexpr void on_exit(vehicle&) {}
   using gear_control = driver_control;
   using speed_control = driver_control;
   using limit_control = limiter_control;
@@ -148,9 +148,21 @@ struct rolling {
 
 // ---- the context -----------------------------------------------------------
 
-class vehicle
-    : public emb::fsm::finite_state_machine<vehicle,
-                                            emb::typelist<parked, rolling>> {
+constexpr void on_entry(vehicle&, parked&) {}
+constexpr void on_exit(vehicle&, parked&) {}
+constexpr void on_entry(vehicle&, rolling&) {}
+constexpr void on_exit(vehicle&, rolling&) {}
+
+class vehicle {
+  machine::state_storage path;
+  friend constexpr auto& state_of(vehicle& v)
+  {
+    return v.path;
+  }
+  friend constexpr auto const& state_of(vehicle const& v)
+  {
+    return v.path;
+  }
 public:
   gear pedal_gear = gear::neutral;
   speed pedal_speed{};
@@ -163,13 +175,13 @@ public:
   std::size_t speed_count = 0;
   int deliveries = 0;
 
-  constexpr vehicle() : fsm_type(parked{})
+  constexpr vehicle()
   {
-    start_fsm();
+    machine::start(*this, parked{});
   }
   constexpr ~vehicle()
   {
-    stop_fsm();
+    machine::stop(*this);
   }
 };
 
@@ -391,7 +403,7 @@ constexpr bool test_state_names_the_control()
   vehicle v;
 
   deliver_all<channels>(v);
-  if (!v.in_state<parked>()
+  if (!state_of(v).is<parked>()
       || v.last_gear != gear::neutral
       || v.speeds[0] != speed{})
     return false;
@@ -412,7 +424,7 @@ constexpr bool test_delivery_order()
   // rolling, and the speed channel reads the state it moved to; the variant
   // hands over the one event it holds
   deliver_all<channels>(v);
-  return v.in_state<rolling>()
+  return state_of(v).is<rolling>()
       && v.last_gear == gear::forward
       && v.speeds[0] == speed{10.f}
       && v.deliveries == 3;
@@ -441,9 +453,9 @@ constexpr bool test_nothing_to_restore()
   // the owner is what the state declares: leaving a state leaves nothing
   // behind that a later state would have to restore
   v.pedal_gear = gear::neutral;
-  v.dispatch(halt{});
+  machine::dispatch(v, halt{});
   deliver_all<channels>(v);
-  return v.in_state<parked>()
+  return state_of(v).is<parked>()
       && v.last_gear == gear::neutral
       && v.speeds[2] == speed{};
 }
@@ -477,7 +489,8 @@ constexpr bool test_read_follows_the_state()
   // rolling names
   v.pedal_gear = gear::forward;
   deliver<gear_channel>(v);
-  return v.in_state<rolling>() && read<throttle_channel>(v) == throttle{40.f};
+  return state_of(v).is<rolling>()
+      && read<throttle_channel>(v) == throttle{40.f};
 }
 
 constexpr bool test_read_dispatches_nothing()
@@ -488,7 +501,7 @@ constexpr bool test_read_dispatches_nothing()
   // reading go leaves the vehicle parked, and reading a speed hands the
   // machine nothing
   return std::holds_alternative<go>(read<gear_channel>(v))
-      && v.in_state<parked>()
+      && state_of(v).is<parked>()
       && read<speed_channel>(v) == speed{}
       && v.deliveries == 0;
 }

@@ -2,96 +2,94 @@
 #include <emb/fsm/fsm.hpp>
 #include <emb/fsm/hfsm.hpp>
 
-#include <utility>
-
 namespace {
-
 using namespace emb::fsm;
 
-struct flat;
-struct nested;
 struct bad_leaf {};
 struct bad_parent {};
 struct bad_common {};
-
+struct rvalue_only {};
 struct source {
   static constexpr bad_leaf value(auto, auto const&)
   {
     return {};
   }
 };
-
 struct channel {
   using command = bad_leaf;
   template<typename S>
   using control = typename S::control;
 };
-
 struct leaf {
   static constexpr int id = 0;
   using control = source;
-  static constexpr void on_entry(auto&) {}
-  static constexpr void on_exit(auto&) {}
-  static void on_event(flat&, bad_leaf&&) {}
-  static void on_event(nested&, bad_leaf const&) {}
-  static constexpr propagate_t on_event(nested&, bad_parent const&)
+};
+struct root {};
+using flat = finite_state_machine<emb::typelist<leaf>>;
+using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
+
+template<typename Machine>
+struct context {
+  typename Machine::state_storage path;
+  friend constexpr auto& state_of(context& c)
   {
-    return {};
+    return c.path;
+  }
+  friend constexpr auto const& state_of(context const& c)
+  {
+    return c.path;
   }
 };
 
-struct root {
-  static constexpr void on_entry(nested&) {}
-  static constexpr void on_exit(nested&) {}
-  static constexpr no_transition_t on_event(nested&, bad_leaf const&)
-  {
-    return {};
-  }
-  static constexpr int on_event(nested&, bad_parent const&)
-  {
-    return 0;
-  }
-  static constexpr propagate_t on_event(nested&, bad_common const&)
-  {
-    return {};
-  }
-};
-
-struct flat : finite_state_machine<flat, emb::typelist<leaf>> {
-  constexpr flat() : fsm_type(leaf{}) {}
-};
-
-struct nested
-    : hierarchical_state_machine<nested, composite<root, initial<leaf>>> {};
-
-constexpr auto on_event(flat&, bad_leaf const&)
+constexpr void on_entry(auto&, auto&) {}
+constexpr void on_exit(auto&, auto&) {}
+constexpr void on_event(auto&, leaf&, bad_leaf const&) {}
+constexpr no_transition_t on_event(auto&, root&, bad_leaf const&)
 {
-  return std::nullopt;
+  return {};
 }
-
-constexpr auto on_event(nested&, bad_parent const&)
+constexpr no_transition_t on_event(auto&, bad_leaf const&)
 {
-  return no_transition_t{};
+  return {};
 }
-
+constexpr propagate_t on_event(auto&, leaf&, bad_parent const&)
+{
+  return {};
+}
+constexpr int on_event(auto&, root&, bad_parent const&)
+{
+  return 0;
+}
+constexpr no_transition_t on_event(auto&, bad_parent const&)
+{
+  return {};
+}
+constexpr propagate_t on_event(auto&, root&, bad_common const&)
+{
+  return {};
+}
 constexpr void on_event(auto&, bad_common const&) {}
+constexpr no_transition_t on_event(auto&, rvalue_only&&)
+{
+  return {};
+}
 
 template<typename Machine, typename Event>
-concept dispatchable =
-    requires(Machine& m, Event&& e) { m.dispatch(std::forward<Event>(e)); };
+concept dispatchable = requires(context<Machine>& c, Event e) {
+  Machine::dispatch(c, std::move(e));
+};
 
-// Neither a common handler nor a parent can mask a broken leaf handler.
-static_assert(dispatchable<flat, bad_leaf const&>); // only the free overload
-static_assert(!dispatchable<flat, bad_leaf>);
-static_assert(!dispatchable<flat, bad_common>);
-static_assert(!dispatchable<nested, bad_leaf>);
-static_assert(command::readable<channel, flat>);
-static_assert(command::readable<channel, nested>);
-static_assert(!command::deliverable<channel, flat>);
-static_assert(!command::deliverable<channel, nested>);
-
-// A handler reachable only through propagate() must also have a valid result.
+static_assert(!dispatchable<flat, rvalue_only>
+              && !dispatchable<nested, rvalue_only>);
+static_assert(!dispatchable<flat, bad_leaf> && !dispatchable<nested, bad_leaf>);
+static_assert(!dispatchable<flat, bad_common>
+              && !dispatchable<nested, bad_common>);
 static_assert(!dispatchable<nested, bad_parent>);
-static_assert(!dispatchable<nested, bad_common>);
+static_assert(command::readable<channel, context<flat>>);
+static_assert(command::readable<channel, context<nested>>);
+static_assert(!command::deliverable<channel, context<flat>>);
+static_assert(!command::deliverable<channel, context<nested>>);
+static_assert(!command::readable<channel, int>);
+static_assert(!command::deliverable<channel, int>);
 
 } // namespace

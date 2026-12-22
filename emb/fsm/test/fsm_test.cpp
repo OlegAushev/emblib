@@ -1,10 +1,7 @@
 #include <emb/fsm/fsm.hpp>
 
-#include <type_traits>
-
 namespace {
 
-struct switch_machine;
 struct open {};
 struct reopen {
   int width;
@@ -19,222 +16,198 @@ enum class position {
   closed,
   destroyed
 };
-
 struct opened {
   static constexpr auto id = position::open;
   int const width = 1;
-  static constexpr void on_entry(switch_machine&);
-  static constexpr void on_exit(switch_machine&);
-  static constexpr auto on_event(switch_machine const&, open const&)
-  {
-    return std::nullopt;
-  }
-  static constexpr auto on_event(switch_machine const&, close const&);
+  int count = 0;
 };
-
 struct closed {
   static constexpr auto id = position::closed;
-  static constexpr void on_entry(switch_machine&);
-  static constexpr void on_exit(switch_machine&);
-  static constexpr auto on_event(switch_machine const&, open const&)
-  {
-    return opened{};
-  }
-  static constexpr auto on_event(switch_machine const&, close const&)
-  {
-    return std::nullopt;
-  }
 };
-
 struct destroyed {
   static constexpr auto id = position::destroyed;
-  static constexpr void on_entry(switch_machine&) {}
-  static constexpr void on_exit(switch_machine&) {}
-  static constexpr auto on_event(switch_machine const&, open const&)
-  {
-    return std::nullopt;
-  }
-  static constexpr auto on_event(switch_machine const&, close const&)
-  {
-    return std::nullopt;
-  }
-  static constexpr auto on_event(switch_machine const&, update const&)
-  {
-    return std::nullopt;
-  }
 };
 
-using states = emb::typelist<opened, closed, destroyed>;
+using fsm =
+    emb::fsm::finite_state_machine<emb::typelist<opened, closed, destroyed>>;
+using result = fsm::next_state_type;
+using storage = fsm::state_storage;
 
-struct switch_machine : emb::fsm::finite_state_machine<switch_machine, states> {
+struct context {
   int open_entries = 0;
   int open_exits = 0;
   int last_width = 0;
   int closed_entries = 0;
   int closed_exits = 0;
   int updates = 0;
-
-  constexpr switch_machine() : fsm_type(closed{})
+private:
+  storage path;
+  friend constexpr storage& state_of(context& c)
   {
-    start_fsm();
+    return c.path;
   }
-  constexpr ~switch_machine()
+  friend constexpr storage const& state_of(context const& c)
   {
-    stop_fsm();
+    return c.path;
   }
 };
 
-constexpr void opened::on_entry(switch_machine& s)
+constexpr void on_entry(context& c, opened&)
 {
-  ++s.open_entries;
+  ++c.open_entries;
 }
-
-constexpr void opened::on_exit(switch_machine& s)
+constexpr void on_exit(context& c, opened& s)
 {
-  s.last_width = std::get<opened>(s.state()).width;
-  ++s.open_exits;
+  c.last_width = s.width;
+  ++c.open_exits;
 }
-
-constexpr auto opened::on_event(switch_machine const&, close const&)
+constexpr void on_entry(context& c, closed&)
 {
-  return switch_machine::transition_to<closed>();
+  ++c.closed_entries;
 }
-
-constexpr void closed::on_entry(switch_machine& s)
+constexpr void on_exit(context& c, closed&)
 {
-  ++s.closed_entries;
+  ++c.closed_exits;
 }
+constexpr void on_entry(context&, destroyed&) {}
+constexpr void on_exit(context&, destroyed&) {}
 
-constexpr void closed::on_exit(switch_machine& s)
+constexpr result on_event(context&, opened& s, open const&)
 {
-  ++s.closed_exits;
+  ++s.count;
+  return {};
 }
-
-constexpr auto on_event(switch_machine& s, update const&)
+constexpr auto on_event(context const&, opened&, close const&)
 {
-  ++s.updates;
-  return s.no_transition();
+  return fsm::transition_to<closed>();
 }
-
-constexpr auto on_event(switch_machine const&, destroy const&)
+constexpr auto on_event(context const&, closed&, open const&)
+{
+  return opened{};
+}
+constexpr result on_event(context const&, closed&, close const&)
+{
+  return {};
+}
+constexpr result on_event(context const&, destroyed&, open const&)
+{
+  return {};
+}
+constexpr result on_event(context const&, destroyed&, close const&)
+{
+  return {};
+}
+constexpr result on_event(context const&, destroyed&, update const&)
+{
+  return {};
+}
+constexpr auto on_event(context& c, update const&)
+{
+  ++c.updates;
+  return fsm::no_transition();
+}
+constexpr auto on_event(context const&, destroy const&)
 {
   return destroyed{};
 }
-
-constexpr auto on_event(switch_machine const& s, reopen const& e)
+constexpr auto on_event(context const&, reopen const& e)
 {
-  return s.transition_to<opened>(e.width);
+  return fsm::transition_to<opened>(e.width);
 }
-
-struct visitor {
-  constexpr auto operator()(opened const&) const
-  {
-    return position::open;
-  }
-  constexpr auto operator()(closed const&) const
-  {
-    return position::closed;
-  }
-  constexpr auto operator()(destroyed const&) const
-  {
-    return position::destroyed;
-  }
-};
 
 template<typename... S>
-concept query = requires(switch_machine const& s) { s.in_state<S...>(); };
-
+concept query = requires(storage const& s) { s.is_any_of<S...>(); };
+template<typename S>
+concept single = requires(storage const& s) {
+  s.is<S>();
+  s.get<S>();
+  s.get_if<S>();
+};
 template<typename E>
 concept dispatchable =
-    requires(switch_machine& s, E const& e) { s.dispatch(e); };
+    requires(context& c, E const& e) { fsm::dispatch(c, e); };
+template<typename S>
+concept with_width = requires { fsm::transition_to<S>(3); };
 
-using fsm = switch_machine::fsm_type;
-static_assert(!std::is_constructible_v<fsm, closed>);
-static_assert(!std::is_copy_constructible_v<fsm>);
-static_assert(!std::is_move_constructible_v<fsm>);
-static_assert(!std::is_copy_assignable_v<fsm>);
-static_assert(!std::is_move_assignable_v<fsm>);
-static_assert(!std::is_assignable_v<fsm&, opened>);
-
-static_assert(query<opened> && query<opened, closed, destroyed>);
-static_assert(!query<> && !query<unknown> && !query<opened, unknown>);
-static_assert(!query<opened, opened> && !query<opened, closed, opened>);
+static_assert(!std::is_default_constructible_v<fsm>);
+static_assert(!std::is_copy_constructible_v<storage>);
+static_assert(!std::is_move_constructible_v<storage>);
+static_assert(!std::is_copy_assignable_v<storage>);
+static_assert(!std::is_move_assignable_v<storage>);
+static_assert(!std::is_assignable_v<storage&, opened>);
+static_assert(single<opened> && !single<unknown>);
+static_assert(query<opened, closed, destroyed> && !query<opened>);
+static_assert(!query<>
+              && !query<opened, unknown>
+              && !query<opened, closed, opened>);
 static_assert(!dispatchable<unknown>);
-
-template<typename State>
-concept can_request = requires { switch_machine::transition_to<State>(3); };
-
-static_assert(can_request<opened> && !can_request<closed>);
-
-constexpr bool self_transition()
-{
-  switch_machine s;
-  s.dispatch(reopen{2});
-  s.dispatch(reopen{3});
-  if (s.last_width != 2 || std::get<opened>(s.state()).width != 3) return false;
-  s.dispatch(reopen{std::get<opened>(s.state()).width});
-  return s.last_width == 3
-      && std::get<opened>(s.state()).width == 3
-      && s.open_exits == 2
-      && s.open_entries == 3;
-}
-
-static_assert(self_transition());
+static_assert(with_width<opened> && !with_width<closed>);
+static_assert(
+    std::same_as<decltype(std::declval<storage const&>().get<opened>()),
+                 opened const&>);
 
 constexpr bool transitions()
 {
-  switch_machine s;
-  if (!s.in_state<closed>()
-      || s.state_id() != position::closed
-      || s.visit(visitor{}) != position::closed
-      || s.closed_entries != 1)
+  context c;
+  auto& path = state_of(c);
+  if (path.active()
+      || path.try_id()
+      || path.get_if<closed>()
+      || path.is_any_of<opened, closed>())
     return false;
-  s.dispatch(update{});
-  s.dispatch(open{});
-  if (!s.in_state<opened>()
-      || s.state_id() != position::open
-      || s.visit(visitor{}) != position::open
-      || s.closed_exits != 1
-      || s.open_entries != 1)
+  fsm::start(c, closed{});
+  if (!path.is<closed>()
+      || path.id() != position::closed
+      || c.closed_entries != 1)
     return false;
-
-  // Consuming an event without transitioning must not repeat the actions.
-  s.dispatch(open{});
-  s.dispatch(update{});
-  if (s.open_entries != 1 || s.open_exits != 0 || s.updates != 2) return false;
-  s.dispatch(close{});
-  s.dispatch(close{});
-  if (!s.in_state<closed>()
-      || s.open_exits != 1
-      || s.closed_entries != 2
-      || s.closed_exits != 1)
+  fsm::dispatch(c, update{});
+  fsm::dispatch(c, open{});
+  if (!path.is_any_of<opened, destroyed>()
+      || path.try_id() != position::open
+      || c.closed_exits != 1
+      || c.open_entries != 1)
     return false;
-
-  s.dispatch(open{});
-  if (s.open_entries != 2 || s.closed_exits != 2) return false;
-  s.dispatch(destroy{});
-  s.dispatch(update{}); // the state's read-only handler wins
-  return s.in_state<destroyed>()
-      && s.state_id() == position::destroyed
-      && s.visit(visitor{}) == position::destroyed
-      && s.open_exits == 2
-      && s.updates == 2;
+  fsm::dispatch(c, open{});
+  fsm::dispatch(c, update{});
+  if (path.get<opened>().count != 1
+      || c.open_entries != 1
+      || c.open_exits != 0
+      || c.updates != 2)
+    return false;
+  fsm::dispatch(c, close{});
+  fsm::dispatch(c, close{});
+  if (c.open_exits != 1 || c.closed_entries != 2 || c.closed_exits != 1)
+    return false;
+  fsm::dispatch(c, open{});
+  fsm::dispatch(c, destroy{});
+  fsm::dispatch(c, update{}); // The read-only state handler wins.
+  if (c.updates != 2 || c.open_exits != 2 || !path.is<destroyed>())
+    return false;
+  fsm::stop(c);
+  return !path.active() && !path.try_id() && !path.get_if<destroyed>();
 }
 
-constexpr bool queries()
+constexpr bool self_transition()
 {
-  switch_machine s;
-  if (!s.in_state<closed, opened>() || s.in_state<opened, destroyed>())
+  context c;
+  auto& path = state_of(c);
+  fsm::start<opened>(c, 2);
+  fsm::dispatch(c, open{});
+  fsm::dispatch(c, reopen{3});
+  if (c.last_width != 2 || path.get<opened>().count != 0) return false;
+  fsm::dispatch(c, reopen{path.get<opened>().width});
+  auto const id = path.visit([](auto const& s) { return s.id; });
+  if (id != position::open
+      || path.get_if<opened>()->width != 3
+      || c.last_width != 3
+      || c.open_exits != 2
+      || c.open_entries != 3)
     return false;
-  s.dispatch(open{});
-  if (s.in_state<closed>() || !s.in_state<opened, destroyed>()) return false;
-  s.dispatch(destroy{});
-  return !s.in_state<closed, opened>()
-      && s.in_state<opened, destroyed>()
-      && s.in_state<opened, closed, destroyed>();
+  fsm::stop(c);
+  return c.open_exits == 3;
 }
 
 static_assert(transitions());
-static_assert(queries());
+static_assert(self_transition());
 
 } // namespace

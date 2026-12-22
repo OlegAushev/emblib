@@ -20,8 +20,8 @@ namespace emb::fsm::command {
 //     ...
 //   };
 //
-//   emb::fsm::command::deliver_all<channels>(machine);
-//   auto const run = emb::fsm::command::read<run_channel>(machine);
+//   emb::fsm::command::deliver_all<channels>(ctx);
+//   auto const run = emb::fsm::command::read<run_channel>(ctx);
 
 namespace detail {
 
@@ -41,7 +41,7 @@ concept declares_command = requires { typename Channel::command; };
 //     using control = typename S::power_control;
 //   };
 //
-//   static power_command value(power_channel, machine const&); // a control
+//   static power_command value(power_channel, context const&); // a control
 //
 // The command is an event, or a std::variant of events of which the control
 // picks one, and delivery dispatches it to the machine. A command that is data
@@ -94,11 +94,17 @@ inline constexpr bool is_variant = false;
 template<typename... Events>
 inline constexpr bool is_variant<std::variant<Events...>> = true;
 
-// Every leaf must have a handler, whether its own, an ancestor's or a
-// common one. Both machines constrain dispatch() on exactly that.
+template<typename Context>
+using storage_t =
+    std::remove_cvref_t<decltype(state_of(std::declval<Context const&>()))>;
+
+template<typename Context>
+using machine_t = typename storage_t<Context>::machine_type;
+
 template<typename Context, typename Event>
-concept dispatches =
-    requires(Context& ctx, Event event) { ctx.dispatch(std::move(event)); };
+concept dispatches = requires(Context& ctx, Event const& event) {
+  machine_t<Context>::dispatch(ctx, event);
+};
 
 template<typename Context, typename Command>
 inline constexpr bool dispatches_command = dispatches<Context, Command>;
@@ -123,10 +129,13 @@ concept channel_for =
 
 namespace detail {
 
-template<typename Machine>
-concept publishes_states = requires {
-  typename Machine::state_list;
-} && typelist_specialization<typename Machine::state_list>;
+template<typename Context>
+concept publishes_states = requires(Context const& c) {
+  typename machine_t<Context>::state_list;
+  {
+    state_of(c)
+  } -> std::same_as<typename machine_t<Context>::state_storage const&>;
+} && typelist_specialization<typename machine_t<Context>::state_list>;
 
 template<typename Channel, typename StateList, typename Context>
 inline constexpr bool controls_every_state = false;
@@ -138,14 +147,15 @@ inline constexpr bool
 
 } // namespace detail
 
-// Every state of the context names a control for the channel. The context is
-// the state machine and what the controls read, both at once.
+// Every leaf names a control for the channel. The control reads the context
+// whose state_of() supplies the active leaf.
 template<typename Channel, typename Context>
 concept readable = some_channel<Channel>
                 && detail::publishes_states<Context>
-                && detail::controls_every_state<Channel,
-                                                typename Context::state_list,
-                                                Context>;
+                && detail::controls_every_state<
+                       Channel,
+                       typename detail::machine_t<Context>::state_list,
+                       Context>;
 
 // The channel is readable, and the context dispatches every event its command
 // can hold.
@@ -165,7 +175,7 @@ template<typename Channel, typename Context>
 constexpr typename Channel::command read(Context const& ctx)
 {
   using Command = typename Channel::command;
-  return ctx.visit([&ctx](auto const& state) -> Command {
+  return state_of(ctx).visit([&ctx](auto const& state) -> Command {
     using State = std::remove_cvref_t<decltype(state)>;
     return Channel::template control<State>::value(Channel{}, ctx);
   });
@@ -180,15 +190,17 @@ template<typename Channel, typename Context>
   requires deliverable<Channel, Context>
 constexpr void deliver(Context& ctx)
 {
+  using Machine = detail::machine_t<Context>;
   using Command = typename Channel::command;
-  Command cmd = command::read<Channel>(ctx);
+  Command const cmd = command::read<Channel>(ctx);
   // dispatched only after read() returns: inside its visit, a transition
   // would replace the state the visitor still holds a reference to
   if constexpr (detail::is_variant<Command>) {
-    std::visit([&ctx](auto& event) { ctx.dispatch(std::move(event)); }, cmd);
+    std::visit([&ctx](auto const& event) { Machine::dispatch(ctx, event); },
+               cmd);
   }
   else {
-    ctx.dispatch(std::move(cmd));
+    Machine::dispatch(ctx, cmd);
   }
 }
 
