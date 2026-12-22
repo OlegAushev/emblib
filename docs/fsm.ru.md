@@ -1,0 +1,154 @@
+# FSM и HFSM: состояние в контексте
+
+`emb::fsm::finite_state_machine<StateList>` и
+`emb::fsm::hierarchical_state_machine<Hierarchy>` предоставляют статические
+операции. Тип контекста выводится при вызове. Каждый контекст владеет своим
+`machine::state_storage`. Машина не выделяет память в куче.
+
+## Плоская машина
+
+```cpp
+#include <emb/fsm/fsm.hpp>
+
+namespace pump {
+
+struct idle { static constexpr int id = 0; };
+struct running {
+  static constexpr int id = 1;
+  int remaining;
+};
+struct run { int ticks; };
+struct tick {};
+
+using machine = emb::fsm::finite_state_machine<emb::typelist<idle, running>>;
+using result = machine::next_state_type;
+
+struct context {
+  machine::state_storage execution;
+  bool output = false;
+};
+
+constexpr auto& state_of(context& c) { return c.execution; }
+constexpr auto const& state_of(context const& c) { return c.execution; }
+
+constexpr void on_entry(context&, idle&) {}
+constexpr void on_exit(context&, idle&) {}
+constexpr void on_entry(context& c, running&) { c.output = true; }
+constexpr void on_exit(context& c, running&) { c.output = false; }
+
+constexpr result on_event(context&, run const& e)
+{
+  if (e.ticks <= 0) return {};
+  return machine::transition_to<running>(e.ticks);
+}
+
+constexpr result on_event(context&, idle&, tick const&) { return {}; }
+constexpr result on_event(context&, running& s, tick const&)
+{
+  if (--s.remaining == 0) return idle{};
+  return {};
+}
+
+static_assert([] {
+  context c;
+  machine::start(c, idle{});
+  machine::dispatch(c, run{2});
+  machine::dispatch(c, tick{});
+  if (!c.output || state_of(c).get<running>().remaining != 1) return false;
+  machine::dispatch(c, tick{});
+  if (c.output || !state_of(c).is<idle>()) return false;
+  machine::stop(c);
+  return !state_of(c).active();
+}());
+
+} // namespace pump
+```
+
+Обе перегрузки `state_of` возвращают ссылку на одно хранилище. Все функции
+машина находит через ADL. Объявите их в пространстве имён контекста или
+другого аргумента, до первого использования машины. При раздельной компиляции
+включайте одинаковый набор объявлений во все единицы трансляции, где
+инстанцируются операции. У каждого состояния обязательны `on_entry` и
+`on_exit` с результатом `void`.
+
+Каждый лист задаёт уникальный `static constexpr id` общего целочисленного
+типа или типа перечисления. Лист должен допускать конструирование перемещением.
+`machine::start<running>(c, 2)` конструирует начальный лист сразу в хранилище.
+
+## Иерархия
+
+В примере можно заменить определение `machine` и добавить действия корня
+перед первым запуском:
+
+```cpp
+#include <emb/fsm/hfsm.hpp>
+
+// В namespace pump, после определения idle и running:
+struct root { int starts = 0; };
+using tree = emb::fsm::composite<root, emb::fsm::initial<idle>, running>;
+using machine = emb::fsm::hierarchical_state_machine<tree>;
+
+// После определения context:
+constexpr void on_entry(context&, root&) {}
+constexpr void on_exit(context&, root&) {}
+```
+
+У каждого составного узла ровно один начальный ребёнок `initial<...>`.
+`machine::start(c)` спускается от корня до начального листа.
+`transition_to<S>(args...)` следует тому же правилу для узла `S` и передаёт
+аргументы листу. Составные состояния конструируются без аргументов и могут
+быть неперемещаемыми.
+
+`dispatch(c, event)` передаёт одно событие по `Event const&`. Для каждого
+листа при компиляции выбирается ближайший обработчик. При отсутствии
+`on_event(c, s, event)` поиск продолжается у родителя, после корня — у
+`on_event(c, event)`. В плоской машине после листа сразу проверяется общий
+обработчик. Событие должно иметь обработчик на каждом пути. Результат каждой
+найденной перегрузки должен преобразовываться в `machine::next_state_type`.
+
+* `return {};` в функции с явным типом результата `machine::next_state_type`
+  и `return machine::no_transition();` завершают обработку на месте.
+* `return idle{};` и `return machine::transition_to<idle>();` запрашивают переход.
+* `return machine::propagate();` в HFSM передаёт событие выше. За последним
+  обработчиком распространение завершается без перехода.
+
+Результат хранит `no_transition_t`, опционально для HFSM `propagate_t`,
+либо объект листа в `std::variant`. Временный объект целевого листа может
+быть создан уже в обработчике. Его перемещение в хранилище происходит позже.
+
+## Порядок перехода и доступ к состояниям
+
+1. Обработчики события выбирают результат.
+2. `on_exit` вызывается от листа вверх до общего предка, исключая его.
+   Все действия выхода видят полный старый путь.
+3. Покидаемые объекты разрушаются снизу вверх.
+4. Новые объекты создаются в хранилище сверху вниз.
+5. `on_entry` вызывается сверху вниз. Все действия входа видят полный новый путь.
+
+Общие предки сохраняют свои данные и адреса. При самопереходе лист
+пересоздаётся. Переход на активного предка выбирает его начальный лист.
+Ссылки и указатели на покидаемые состояния теряют силу при разрушении.
+
+| Запрос к `state_of(c)` | Результат |
+| --- | --- |
+| `active()` | Есть активный лист |
+| `id()`, `try_id()` | Идентификатор листа; `try_id()` возвращает `std::optional` |
+| `is<S>()`, `is_any_of<S, T, ...>()` | Принадлежность пути, включая составные состояния; для `is_any_of` нужны хотя бы два разных типа без повторов |
+| `get<S>()`, `get_if<S>()` | Ссылка или указатель на объект с учётом константности контекста |
+| `visit(visitor)` | Вызов с `Leaf const&` для текущего листа; тип результата должен совпадать для всех листьев |
+
+До `start` и после `stop` проверки возвращают `false`, `try_id()` —
+`std::nullopt`, `get_if` — `nullptr`. Для `id()` и `visit()` нужен активный
+лист, для `get<S>()` — активный `S` (`EMB_PRE`). Хранилище нельзя копировать,
+перемещать или напрямую переключать на другое состояние. Для вызова действий
+выхода владелец должен вызвать `stop(c)` до разрушения контекста.
+
+Повторный `start`, вызов `dispatch` или `stop` на неактивной машине, а также
+вложенные операции с тем же хранилищем вызывают `EMB_PANIC` и в Release.
+Обработчик может вызвать машину с другим хранилищем. Доступ из нескольких
+потоков или прерываний требует внешней синхронизации.
+
+`emb::fsm::command::read<Channel>(c)` выбирает источник по текущему листу.
+`deliver<Channel>(c)` сначала читает команду, затем передаёт событие в
+машину. `deliver_all<Channels>(c)` повторяет выбор перед каждым каналом
+в порядке списка, поэтому учитывает переходы от предыдущих команд.
