@@ -1,6 +1,9 @@
 #include <emb/fsm/fsm.hpp>
 #include <emb/fsm/hfsm.hpp>
 
+#include <type_traits>
+#include <utility>
+
 namespace {
 
 using namespace emb::fsm;
@@ -8,7 +11,8 @@ enum class operation {
   dispatch,
   start,
   stop,
-  visit
+  visit,
+  const_visit
 };
 struct tick {
   constexpr tick() = default;
@@ -17,6 +21,7 @@ struct tick {
 struct root {};
 struct leaf {
   static constexpr int id = 1;
+  int visits = 0;
 };
 
 using flat = finite_state_machine<emb::typelist<leaf>>;
@@ -52,7 +57,10 @@ struct context {
       M::stop(*this);
       break;
     case operation::visit:
-      path.visit([this](leaf const&) { callback(); });
+      path.visit([this](leaf&) { callback(); });
+      break;
+    case operation::const_visit:
+      std::as_const(path).visit([this](leaf const&) { callback(); });
       break;
     }
   }
@@ -60,7 +68,10 @@ struct context {
   constexpr void callback()
   {
     // A nested visit must leave the enclosing operation guarded.
-    auto const id = path.visit([](auto const& s) { return s.id; });
+    auto const id = path.visit([](leaf& s) {
+      ++s.visits;
+      return s.id;
+    });
     if (path.template is<leaf>() && id == path.id()) ++calls;
     // Only attempt one nested call. Without a guard it would finish normally.
     if (target && calls == trigger) target->invoke(inner);
@@ -107,11 +118,16 @@ concept allowed = requires {
 };
 
 template<typename M, operation Outer, int Trigger = 1>
-constexpr bool guarded =
-    !allowed<M, Outer != operation::start, Outer, operation::dispatch, Trigger>
-    && !allowed<M, Outer != operation::start, Outer, operation::start, Trigger>
-    && !allowed<M, Outer != operation::start, Outer, operation::stop, Trigger>
-    && allowed<M, Outer != operation::start, Outer, operation::visit, Trigger>;
+consteval bool guarded()
+{
+  using enum operation;
+  constexpr bool active = Outer != start;
+  return !allowed<M, active, Outer, dispatch, Trigger>
+      && !allowed<M, active, Outer, start, Trigger>
+      && !allowed<M, active, Outer, stop, Trigger>
+      && allowed<M, active, Outer, visit, Trigger>
+      && allowed<M, active, Outer, const_visit, Trigger>;
+}
 
 template<typename M>
 constexpr bool execution()
@@ -119,19 +135,32 @@ constexpr bool execution()
   using enum operation;
   static_assert(!allowed<M, false, dispatch>
                 && !allowed<M, false, stop>
-                && !allowed<M, false, visit>);
+                && !allowed<M, false, visit>
+                && !allowed<M, false, const_visit>);
   static_assert(!allowed<M, true, start>);
-  static_assert(guarded<M, dispatch>
-                && guarded<M, dispatch, 2>
-                && guarded<M, dispatch, 3>);
-  static_assert(guarded<M, start> && guarded<M, stop> && guarded<M, visit>);
+  static_assert(guarded<M, dispatch>()
+                && guarded<M, dispatch, 2>()
+                && guarded<M, dispatch, 3>());
+  static_assert(guarded<M, start>() && guarded<M, stop>());
+  static_assert(guarded<M, visit>() && guarded<M, const_visit>());
   static_assert(
       !requires(context<M>& c) { c.path.leaf_.template emplace<leaf>(); });
   context<M> a, b;
   a.invoke(start);
   b.invoke(start);
-  a.path.visit(
-      [](auto& s) { static_assert(std::is_same_v<decltype(s), leaf const&>); });
+  auto& visits = a.path.visit(&leaf::visits);
+  static_assert(std::is_same_v<decltype(visits), int&>);
+  if (visits != 1) return false; // Updated from on_entry.
+  a.path.visit([](auto& s) {
+    static_assert(std::is_same_v<decltype(s), leaf&>);
+    ++s.visits;
+  });
+  auto& observed = std::as_const(a.path).visit([](auto& s) -> auto& {
+    static_assert(std::is_same_v<decltype(s), leaf const&>);
+    return s.visits;
+  });
+  static_assert(std::is_same_v<decltype(observed), int const&>);
+  if (&observed != &visits || observed != 2) return false;
   a.target = &b;
   a.trigger = 2;
   a.invoke(dispatch);

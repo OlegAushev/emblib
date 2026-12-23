@@ -140,23 +140,24 @@ public:
   }
 
   template<typename Visitor>
-  constexpr decltype(auto) visit(Visitor&& visitor) const
+  constexpr decltype(auto) visit(this auto& self, Visitor&& visitor)
   {
-    inspection_guard guard(executing_);
-    if (!active()) EMB_PANIC("fsm: visit while inactive");
-    using result = std::invoke_result_t<Visitor, first const&>;
-    static_assert(
-        (std::same_as<result, std::invoke_result_t<Visitor, Leaves const&>>
-         && ...),
-        "the visitor must return the same type for every leaf");
+    inspection_guard guard(self.executing_);
+    if (!self.active()) EMB_PANIC("fsm: visit while inactive");
+    using first_ref = decltype(self.template get<first>());
+    using result = std::invoke_result_t<Visitor, first_ref>;
     return std::visit(
-        [&]<typename S>(S const& s) -> result {
-          if constexpr (std::same_as<S, std::monostate>)
+        [&]<typename S>(S& s) -> result {
+          if constexpr (std::same_as<std::remove_const_t<S>, std::monostate>)
             std::unreachable();
-          else
+          else {
+            static_assert(
+                std::same_as<result, std::invoke_result_t<Visitor, S&>>,
+                "the visitor must return the same type for every leaf");
             return std::invoke(std::forward<Visitor>(visitor), s);
+          }
         },
-        leaf_);
+        self.leaf_);
   }
 };
 
