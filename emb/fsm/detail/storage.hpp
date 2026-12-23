@@ -159,6 +159,20 @@ public:
         },
         self.leaf_);
   }
+
+  // Visit each active state from root to leaf under a single inspection guard.
+  // Invoke the same visitor as an lvalue at every level.
+  template<typename Visitor>
+  constexpr void for_each_active(this auto& self, Visitor&& visitor)
+  {
+    self.visit([&](this auto const& walk, auto& state) -> void {
+      using S = std::remove_cvref_t<decltype(state)>;
+      using parent = typename Layout::template parent<S>;
+      if constexpr (!std::same_as<parent, void>)
+        walk(self.template get<parent>());
+      std::invoke(visitor, state);
+    });
+  }
 };
 
 } // namespace emb::fsm::detail

@@ -12,7 +12,9 @@ enum class operation {
   start,
   stop,
   visit,
-  const_visit
+  const_visit,
+  for_each_active,
+  const_for_each_active
 };
 struct tick {
   constexpr tick() = default;
@@ -61,6 +63,12 @@ struct context {
       break;
     case operation::const_visit:
       std::as_const(path).visit([this](leaf const&) { callback(); });
+      break;
+    case operation::for_each_active:
+      path.for_each_active([this](auto&) { callback(); });
+      break;
+    case operation::const_for_each_active:
+      std::as_const(path).for_each_active([this](auto const&) { callback(); });
       break;
     }
   }
@@ -126,7 +134,9 @@ consteval bool guarded()
       && !allowed<M, active, Outer, start, Trigger>
       && !allowed<M, active, Outer, stop, Trigger>
       && allowed<M, active, Outer, visit, Trigger>
-      && allowed<M, active, Outer, const_visit, Trigger>;
+      && allowed<M, active, Outer, const_visit, Trigger>
+      && allowed<M, active, Outer, for_each_active, Trigger>
+      && allowed<M, active, Outer, const_for_each_active, Trigger>;
 }
 
 template<typename M>
@@ -136,13 +146,22 @@ constexpr bool execution()
   static_assert(!allowed<M, false, dispatch>
                 && !allowed<M, false, stop>
                 && !allowed<M, false, visit>
-                && !allowed<M, false, const_visit>);
+                && !allowed<M, false, const_visit>
+                && !allowed<M, false, for_each_active>
+                && !allowed<M, false, const_for_each_active>);
   static_assert(!allowed<M, true, start>);
   static_assert(guarded<M, dispatch>()
                 && guarded<M, dispatch, 2>()
                 && guarded<M, dispatch, 3>());
   static_assert(guarded<M, start>() && guarded<M, stop>());
   static_assert(guarded<M, visit>() && guarded<M, const_visit>());
+  static_assert(guarded<M, for_each_active>()
+                && guarded<M, const_for_each_active>());
+  if constexpr (std::same_as<M, nested>) {
+    // Check the leaf after the visitor has already returned from the root.
+    static_assert(guarded<M, for_each_active, 2>()
+                  && guarded<M, const_for_each_active, 2>());
+  }
   static_assert(
       !requires(context<M>& c) { c.path.leaf_.template emplace<leaf>(); });
   context<M> a, b;

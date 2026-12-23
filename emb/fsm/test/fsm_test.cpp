@@ -1,5 +1,8 @@
 #include <emb/fsm/fsm.hpp>
 
+#include <concepts>
+#include <utility>
+
 namespace {
 
 struct open {};
@@ -209,5 +212,26 @@ constexpr bool self_transition()
 
 static_assert(transitions());
 static_assert(self_transition());
+
+constexpr bool active_leaf()
+{
+  context c;
+  fsm::start(c, opened{});
+  auto& path = state_of(c);
+  int calls = 0;
+  path.for_each_active([&](auto& s) {
+    ++calls;
+    if constexpr (std::same_as<decltype(s), opened&>) ++s.count;
+  });
+  if (calls != 1 || path.get<opened>().count != 1) return false;
+  fsm::dispatch(c, close{});
+  std::as_const(path).for_each_active([&](auto& s) {
+    if constexpr (std::same_as<decltype(s), closed const&>) ++calls;
+  });
+  fsm::stop(c);
+  return calls == 2;
+}
+
+static_assert(active_leaf());
 
 } // namespace

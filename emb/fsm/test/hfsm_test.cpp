@@ -3,6 +3,7 @@
 
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace {
 
@@ -295,6 +296,48 @@ constexpr bool propagation()
 
 static_assert(paths());
 static_assert(propagation());
+
+struct inspector {
+  log visited;
+  constexpr inspector() = default;
+  inspector(inspector const&) = delete;
+
+  template<typename S>
+  constexpr void operator()(S& s) &
+  {
+    static_assert(!std::is_const_v<S>);
+    visited.add(S::entry);
+    if constexpr (std::same_as<S, running>) ++s.count;
+  }
+};
+
+constexpr bool active_path()
+{
+  log l;
+  machine m{l};
+  inspector inspect;
+  fsm::start(m);
+  m.path.for_each_active(inspect);
+  if (inspect.visited.read() != "PI") return false;
+  fsm::dispatch(m, run{});
+  m.path.for_each_active(inspect);
+  if (inspect.visited.read() != "PRSW" || m.path.get<running>().count != 1)
+    return false;
+  fsm::dispatch(m, advance{});
+  std::as_const(m.path).for_each_active([&]<typename S>(S&) {
+    static_assert(std::is_const_v<S>);
+    inspect.visited.add(S::entry);
+  });
+  if (inspect.visited.read() != "PRSD") return false;
+  fsm::dispatch(m, advance{});
+  m.path.for_each_active(std::move(inspect)); // Still called as an lvalue.
+  if (inspect.visited.read() != "PRA" || m.path.get<running>().count != 2)
+    return false;
+  fsm::stop(m);
+  return true;
+}
+
+static_assert(active_path());
 
 // Starting directly in a non-initial leaf enters its ancestors and makes
 // their handlers available without entering the default branch.
