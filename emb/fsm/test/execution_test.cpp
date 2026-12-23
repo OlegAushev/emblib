@@ -60,17 +60,17 @@ struct context {
     if (target && calls == trigger) target->invoke(inner);
   }
 
-  friend constexpr void on_entry(context&, root&) {}
-  friend constexpr void on_exit(context&, root&) {}
-  friend constexpr void on_entry(context& c, leaf&)
+  friend constexpr void on_entry(root&, context&) {}
+  friend constexpr void on_exit(root&, context&) {}
+  friend constexpr void on_entry(leaf&, context& c)
   {
     c.callback();
   }
-  friend constexpr void on_exit(context& c, leaf&)
+  friend constexpr void on_exit(leaf&, context& c)
   {
     c.callback();
   }
-  friend constexpr auto on_event(context& c, leaf&, tick const&)
+  friend constexpr auto on_event(leaf&, tick const&, context& c)
   {
     c.callback();
     return M::template transition_to<leaf>();
@@ -154,20 +154,20 @@ struct relay {
   }
 };
 
-constexpr void on_entry(relay&, root&) {}
-constexpr void on_exit(relay&, root&) {}
-constexpr void on_entry(relay&, leaf&) {}
-constexpr void on_exit(relay&, leaf&) {}
+constexpr void on_entry(root&, relay&) {}
+constexpr void on_exit(root&, relay&) {}
+constexpr void on_entry(leaf&, relay&) {}
+constexpr void on_exit(leaf&, relay&) {}
 
-constexpr propagate_t on_event(relay& r, leaf&, tick const& e)
+constexpr propagate_t on_event(leaf&, tick const& e, relay& r)
 {
   r.seen = &e;
   return {};
 }
-void on_event(relay&, leaf&, tick&) = delete;
-void on_event(relay&, leaf&, tick&&) = delete;
+void on_event(leaf&, tick&, relay&) = delete;
+void on_event(leaf&, tick&&, relay&) = delete;
 
-constexpr no_transition_t on_event(relay& r, root&, tick const& e)
+constexpr no_transition_t on_event(root&, tick const& e, relay& r)
 {
   if (r.seen != &e) return {};
   if (!state_of(r.receiver).active()) nested::start(r.receiver);

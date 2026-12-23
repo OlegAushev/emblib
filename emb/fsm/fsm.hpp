@@ -29,9 +29,9 @@ struct flat_layout<typelist<States...>> {
 
 // Store one state_storage per context and return it by reference from
 // state_of(ctx) for mutable and const contexts. Pair start(ctx, leaf) with
-// stop(ctx). The free functions on_entry(ctx, leaf) and on_exit(ctx, leaf)
-// are mandatory; dispatch(ctx, event) prefers on_event(ctx, leaf, event)
-// to on_event(ctx, event). Returning {} consumes an event without a transition.
+// stop(ctx). The free functions on_entry(leaf, ctx) and on_exit(leaf, ctx)
+// are mandatory; dispatch(ctx, event) prefers on_event(leaf, event, ctx)
+// to on_event(event, ctx). Returning {} consumes an event without a transition.
 template<typename StateList>
 using finite_state_machine = detail::machine<detail::flat_layout<StateList>>;
 

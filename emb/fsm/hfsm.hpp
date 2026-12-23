@@ -43,8 +43,9 @@ struct tree_layout : hierarchy<Tree> {
 } // namespace detail
 
 // start(ctx) follows the initial children. start(ctx, leaf) selects an
-// explicit leaf. A missing handler or propagate() passes the event to the
-// parent, then to the common handler. A transition keeps the common ancestors
+// explicit leaf. Each node defines on_entry(state, ctx) and on_exit(state, ctx).
+// A missing on_event(state, event, ctx) or propagate() passes the event to the
+// parent, then to on_event(event, ctx). A transition keeps the common ancestors
 // alive. All exit actions see the old path, all entry actions see the new one.
 template<typename Tree>
 using hierarchical_state_machine = detail::machine<detail::tree_layout<Tree>>;

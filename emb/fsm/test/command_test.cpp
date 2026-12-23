@@ -148,10 +148,10 @@ struct rolling {
 
 // ---- the context -----------------------------------------------------------
 
-constexpr void on_entry(vehicle&, parked&) {}
-constexpr void on_exit(vehicle&, parked&) {}
-constexpr void on_entry(vehicle&, rolling&) {}
-constexpr void on_exit(vehicle&, rolling&) {}
+constexpr void on_entry(parked&, vehicle&) {}
+constexpr void on_exit(parked&, vehicle&) {}
+constexpr void on_entry(rolling&, vehicle&) {}
+constexpr void on_exit(rolling&, vehicle&) {}
 
 class vehicle {
   machine::state_storage path;
@@ -188,14 +188,14 @@ public:
 // The states name controls and handle nothing themselves: every event reaches
 // the machine through a common handler.
 
-constexpr next on_event(vehicle& v, go const&)
+constexpr next on_event(go const&, vehicle& v)
 {
   v.last_gear = gear::forward;
   ++v.deliveries;
   return rolling{};
 }
 
-constexpr next on_event(vehicle& v, halt const&)
+constexpr next on_event(halt const&, vehicle& v)
 {
   v.last_gear = gear::neutral;
   ++v.deliveries;
@@ -204,7 +204,7 @@ constexpr next on_event(vehicle& v, halt const&)
 
 // the speed and limit channels both carry this event, and only the order tells
 // them apart
-constexpr next on_event(vehicle& v, speed const& s)
+constexpr next on_event(speed const& s, vehicle& v)
 {
   v.speeds[v.speed_count++] = s;
   ++v.deliveries;

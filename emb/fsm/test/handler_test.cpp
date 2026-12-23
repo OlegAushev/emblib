@@ -43,33 +43,33 @@ struct context {
 
 constexpr void on_entry(auto&, auto&) {}
 constexpr void on_exit(auto&, auto&) {}
-constexpr void on_event(auto&, leaf&, bad_leaf const&) {}
-constexpr no_transition_t on_event(auto&, root&, bad_leaf const&)
+constexpr void on_event(leaf&, bad_leaf const&, auto&) {}
+constexpr no_transition_t on_event(root&, bad_leaf const&, auto&)
 {
   return {};
 }
-constexpr no_transition_t on_event(auto&, bad_leaf const&)
+constexpr no_transition_t on_event(bad_leaf const&, auto&)
 {
   return {};
 }
-constexpr propagate_t on_event(auto&, leaf&, bad_parent const&)
+constexpr propagate_t on_event(leaf&, bad_parent const&, auto&)
 {
   return {};
 }
-constexpr int on_event(auto&, root&, bad_parent const&)
+constexpr int on_event(root&, bad_parent const&, auto&)
 {
   return 0;
 }
-constexpr no_transition_t on_event(auto&, bad_parent const&)
+constexpr no_transition_t on_event(bad_parent const&, auto&)
 {
   return {};
 }
-constexpr propagate_t on_event(auto&, root&, bad_common const&)
+constexpr propagate_t on_event(root&, bad_common const&, auto&)
 {
   return {};
 }
-constexpr void on_event(auto&, bad_common const&) {}
-constexpr no_transition_t on_event(auto&, rvalue_only&&)
+constexpr void on_event(bad_common const&, auto&) {}
+constexpr no_transition_t on_event(rvalue_only&&, auto&)
 {
   return {};
 }
@@ -111,11 +111,11 @@ struct owner {
   {
     return c.path;
   }
-  friend constexpr void on_entry(owner&, idle&)
+  friend constexpr void on_entry(idle&, owner&)
     requires Entry
   {
   }
-  friend constexpr void on_exit(owner&, idle&)
+  friend constexpr void on_exit(idle&, owner&)
     requires Exit
   {
   }

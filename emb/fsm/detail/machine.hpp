@@ -18,9 +18,9 @@ concept context_for = requires(Context& ctx, Context const& c) {
 };
 
 template<typename Context, typename State>
-concept state_actions = requires(Context& ctx, State& s) {
-  { on_entry(ctx, s) } -> std::same_as<void>;
-  { on_exit(ctx, s) } -> std::same_as<void>;
+concept state_actions = requires(State& s, Context& ctx) {
+  { on_entry(s, ctx) } -> std::same_as<void>;
+  { on_exit(s, ctx) } -> std::same_as<void>;
 };
 
 template<typename Context, typename... States>
@@ -32,15 +32,15 @@ consteval bool check_actions(typelist<States...>)
 // Only an absent overload permits fallback. A callable handler returning a
 // wrong type must reject dispatch, including handlers reached by propagation.
 template<typename Context, typename Event, typename... State>
-concept has_handler = requires(Context& ctx, Event const& e, State&... s) {
-  on_event(ctx, s..., e);
+concept has_handler = requires(State&... s, Event const& e, Context& ctx) {
+  on_event(s..., e, ctx);
 };
 
 template<typename Result, typename Context, typename Event, typename... State>
 concept valid_handler = !has_handler<Context, Event, State...>
-                     || requires(Context& ctx, Event const& e, State&... s) {
+                     || requires(State&... s, Event const& e, Context& ctx) {
                           {
-                            on_event(ctx, s..., e)
+                            on_event(s..., e, ctx)
                           } -> std::convertible_to<Result>;
                         };
 
@@ -128,7 +128,7 @@ private:
   {
     // Every exit action can still inspect the entire old path.
     walk<Leaf, false>(to, [&]<typename S> {
-      on_exit(ctx, path.template get<S>());
+      on_exit(path.template get<S>(), ctx);
     });
     walk<Leaf, false>(to, [&]<typename S> {
       path.template slot<S>().template emplace<0>();
@@ -155,12 +155,12 @@ private:
         path.template slot<S>().template emplace<S>();
     });
     walk<Leaf, true>(from, [&]<typename S> {
-      on_entry(ctx, path.template get<S>());
+      on_entry(path.template get<S>(), ctx);
     });
   }
 
   template<typename Context, typename Event>
-  using handler = next_state_type (*)(Context&, state_storage&, Event const&);
+  using handler = next_state_type (*)(state_storage&, Event const&, Context&);
 
   // Leaves inheriting a handler share the same table entry point, including
   // explicit propagation. The two-argument ADL overload follows the root.
@@ -171,8 +171,8 @@ private:
   {
     if constexpr (std::same_as<State, void>) {
       if constexpr (has_handler<Context, Event>) {
-        return [](Context& ctx, state_storage&, Event const& e) static
-                   -> next_state_type { return on_event(ctx, e); };
+        return [](state_storage&, Event const& e, Context& ctx) static
+                   -> next_state_type { return on_event(e, ctx); };
       }
       else
         return nullptr;
@@ -180,15 +180,15 @@ private:
     else {
       using parent = typename Layout::template parent<State>;
       if constexpr (has_handler<Context, Event, State>) {
-        return [](Context& ctx,
-                  state_storage& path,
-                  Event const& e) static -> next_state_type {
-          next_state_type next = on_event(ctx, path.template get<State>(), e);
+        return [](state_storage& path,
+                  Event const& e,
+                  Context& ctx) static -> next_state_type {
+          next_state_type next = on_event(path.template get<State>(), e, ctx);
           if constexpr (Layout::hierarchical) {
             constexpr auto up = handler_for<parent, Context, Event>();
             if constexpr (!std::is_null_pointer_v<decltype(up)>) {
               if (std::holds_alternative<propagate_t>(next))
-                return up(ctx, path, e);
+                return up(path, e, ctx);
             }
           }
           return next;
@@ -269,7 +269,7 @@ public:
     static constexpr std::array<handler<Context, Event>, sizeof...(Leaves)>
         handlers{handler_for<Leaves, Context, Event>()...};
     auto const handle = handlers[path.leaf_.index() - 1];
-    apply(ctx, path, handle(ctx, path, event));
+    apply(ctx, path, handle(path, event, ctx));
   }
 };
 

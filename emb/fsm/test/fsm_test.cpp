@@ -52,65 +52,65 @@ private:
   }
 };
 
-constexpr void on_entry(context& c, opened&)
+constexpr void on_entry(opened&, context& c)
 {
   ++c.open_entries;
 }
-constexpr void on_exit(context& c, opened& s)
+constexpr void on_exit(opened& s, context& c)
 {
   c.last_width = s.width;
   ++c.open_exits;
 }
-constexpr void on_entry(context& c, closed&)
+constexpr void on_entry(closed&, context& c)
 {
   ++c.closed_entries;
 }
-constexpr void on_exit(context& c, closed&)
+constexpr void on_exit(closed&, context& c)
 {
   ++c.closed_exits;
 }
-constexpr void on_entry(context&, destroyed&) {}
-constexpr void on_exit(context&, destroyed&) {}
+constexpr void on_entry(destroyed&, context&) {}
+constexpr void on_exit(destroyed&, context&) {}
 
-constexpr result on_event(context&, opened& s, open const&)
+constexpr result on_event(opened& s, open const&, context&)
 {
   ++s.count;
   return {};
 }
-constexpr auto on_event(context const&, opened&, close const&)
+constexpr auto on_event(opened&, close const&, context const&)
 {
   return fsm::transition_to<closed>();
 }
-constexpr auto on_event(context const&, closed&, open const&)
+constexpr auto on_event(closed&, open const&, context const&)
 {
   return opened{};
 }
-constexpr result on_event(context const&, closed&, close const&)
+constexpr result on_event(closed&, close const&, context const&)
 {
   return {};
 }
-constexpr result on_event(context const&, destroyed&, open const&)
+constexpr result on_event(destroyed&, open const&, context const&)
 {
   return {};
 }
-constexpr result on_event(context const&, destroyed&, close const&)
+constexpr result on_event(destroyed&, close const&, context const&)
 {
   return {};
 }
-constexpr result on_event(context const&, destroyed&, update const&)
+constexpr result on_event(destroyed&, update const&, context const&)
 {
   return {};
 }
-constexpr auto on_event(context& c, update const&)
+constexpr auto on_event(update const&, context& c)
 {
   ++c.updates;
   return fsm::no_transition();
 }
-constexpr auto on_event(context const&, destroy const&)
+constexpr auto on_event(destroy const&, context const&)
 {
   return destroyed{};
 }
-constexpr auto on_event(context const&, reopen const& e)
+constexpr auto on_event(reopen const& e, context const&)
 {
   return fsm::transition_to<opened>(e.width);
 }

@@ -110,94 +110,94 @@ struct machine {
 };
 
 template<typename S>
-constexpr void on_entry(machine& m, S&)
+constexpr void on_entry(S&, machine& m)
 {
   m.trace.add(S::entry);
 }
 
 template<typename S>
-constexpr void on_exit(machine& m, S&)
+constexpr void on_exit(S&, machine& m)
 {
   m.trace.add(S::exit);
 }
 
-constexpr result on_event(machine const&, root&, run const&)
+constexpr result on_event(root&, run const&, machine const&)
 {
   return fsm::transition_to<running>();
 }
 
-constexpr result on_event(machine const&, root&, restart const&)
+constexpr result on_event(root&, restart const&, machine const&)
 {
   return fsm::transition_to<root>();
 }
 
-constexpr no_transition_t on_event(machine&, running& s, run const&)
+constexpr no_transition_t on_event(running& s, run const&, machine&)
 {
   ++s.count;
   return {};
 }
 
-constexpr no_transition_t on_event(machine&, running&, partial const&)
+constexpr no_transition_t on_event(running&, partial const&, machine&)
 {
   return {};
 }
 
-constexpr result on_event(machine const&, active&, restart const&)
+constexpr result on_event(active&, restart const&, machine const&)
 {
   return fsm::transition_to<running>();
 }
 
-constexpr result on_event(machine&, idle&, advance const&)
+constexpr result on_event(idle&, advance const&, machine&)
 {
   return ready{};
 }
 
-constexpr result on_event(machine&, warm&, advance const&)
+constexpr result on_event(warm&, advance const&, machine&)
 {
   return ready{};
 }
 
-constexpr result on_event(machine&, ready&, advance const&)
+constexpr result on_event(ready&, advance const&, machine&)
 {
   return fsm::transition_to<active>(42);
 }
 
-constexpr result on_event(machine&, active& s, run const&)
+constexpr result on_event(active& s, run const&, machine&)
 {
   return fsm::transition_to<active>(s.power + 1);
 }
 
-constexpr result on_event(machine& m, warm&, cancel const& e)
+constexpr result on_event(warm&, cancel const& e, machine& m)
 {
   m.trace.add('1');
   return e.enabled ? fsm::propagate() : fsm::no_transition();
 }
 
-constexpr result on_event(machine& m, running&, cancel const&)
+constexpr result on_event(running&, cancel const&, machine& m)
 {
   m.trace.add('2');
   return propagate_t{};
 }
 
-constexpr result on_event(machine& m, root&, cancel const&)
+constexpr result on_event(root&, cancel const&, machine& m)
 {
   m.trace.add('3');
   return fsm::propagate();
 }
 
-constexpr propagate_t on_event(machine& m, root&, bubble const&)
+constexpr propagate_t on_event(root&, bubble const&, machine& m)
 {
   m.trace.add('B');
   return {};
 }
 
-constexpr result on_event(machine& m, cancel const&)
+constexpr result on_event(cancel const&, machine& m)
 {
   m.trace.add('4');
   return idle{};
 }
 
-constexpr result on_event(machine const&, advance const&)
+constexpr result on_event(advance const&, machine const&)
 {
   return {};
 }
@@ -362,27 +362,27 @@ struct ctx {
   }
 };
 
-constexpr void on_entry(ctx& c, top&)
+constexpr void on_entry(top&, ctx& c)
 {
   if (c.path.id() == 0 && c.path.is<left>() && c.path.get_if<child>())
     c.trace.add('T');
 }
-constexpr void on_entry(ctx& c, left& s)
+constexpr void on_entry(left& s, ctx& c)
 {
   s.trace = &c.trace;
   c.path.get<child>().trace = &c.trace;
 }
-constexpr void on_entry(ctx&, child&) {}
-constexpr void on_exit(ctx& c, child&)
+constexpr void on_entry(child&, ctx&) {}
+constexpr void on_exit(child&, ctx& c)
 {
   c.trace.add('a');
 }
-constexpr void on_exit(ctx& c, left&)
+constexpr void on_exit(left&, ctx& c)
 {
   if (c.path.get<child>().trace == &c.trace && c.path.id() == 0)
     c.trace.add('b');
 }
-constexpr void on_entry(ctx& c, right& s)
+constexpr void on_entry(right& s, ctx& c)
 {
   s.trace = &c.trace;
   if (c.path.id() == 1
@@ -390,24 +390,24 @@ constexpr void on_entry(ctx& c, right& s)
       && c.path.get<other>().trace == s.trace)
     c.trace.add('c');
 }
-constexpr void on_entry(ctx& c, other&)
+constexpr void on_entry(other&, ctx& c)
 {
   c.trace.add('d');
 }
-constexpr void on_exit(ctx& c, other&)
+constexpr void on_exit(other&, ctx& c)
 {
   c.trace.add('e');
 }
-constexpr void on_exit(ctx& c, right&)
+constexpr void on_exit(right&, ctx& c)
 {
   c.trace.add('f');
 }
-constexpr void on_exit(ctx& c, top&)
+constexpr void on_exit(top&, ctx& c)
 {
   if (c.path.id() == 1 && c.path.is<right>() && c.path.is<other>())
     c.trace.add('g');
 }
-constexpr auto on_event(ctx& c, advance const&)
+constexpr auto on_event(advance const&, ctx& c)
 {
   return model::transition_to<right>(c.trace);
 }

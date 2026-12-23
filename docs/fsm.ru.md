@@ -31,19 +31,19 @@ struct context {
 constexpr auto& state_of(context& c) { return c.execution; }
 constexpr auto const& state_of(context const& c) { return c.execution; }
 
-constexpr void on_entry(context&, idle&) {}
-constexpr void on_exit(context&, idle&) {}
-constexpr void on_entry(context& c, running&) { c.output = true; }
-constexpr void on_exit(context& c, running&) { c.output = false; }
+constexpr void on_entry(idle&, context&) {}
+constexpr void on_exit(idle&, context&) {}
+constexpr void on_entry(running&, context& c) { c.output = true; }
+constexpr void on_exit(running&, context& c) { c.output = false; }
 
-constexpr result on_event(context&, run const& e)
+constexpr result on_event(run const& e, context&)
 {
   if (e.ticks <= 0) return {};
   return machine::transition_to<running>(e.ticks);
 }
 
-constexpr result on_event(context&, idle&, tick const&) { return {}; }
-constexpr result on_event(context&, running& s, tick const&)
+constexpr result on_event(idle&, tick const&, context&) { return {}; }
+constexpr result on_event(running& s, tick const&, context&)
 {
   if (--s.remaining == 0) return idle{};
   return {};
@@ -63,6 +63,10 @@ static_assert([] {
 
 } // namespace pump
 ```
+
+В `start`, `dispatch` и `stop` контекст передаётся первым. В обработчиках
+`on_entry`, `on_exit` и `on_event` он всегда последний. Общий обработчик
+`on_event` получает только событие и контекст.
 
 Обе перегрузки `state_of` возвращают ссылку на одно хранилище. Все функции
 машина находит через ADL. Объявите их в пространстве имён контекста или
@@ -89,8 +93,8 @@ using tree = emb::fsm::composite<root, emb::fsm::initial<idle>, running>;
 using machine = emb::fsm::hierarchical_state_machine<tree>;
 
 // После определения context:
-constexpr void on_entry(context&, root&) {}
-constexpr void on_exit(context&, root&) {}
+constexpr void on_entry(root&, context&) {}
+constexpr void on_exit(root&, context&) {}
 ```
 
 У каждого составного узла ровно один начальный ребёнок `initial<...>`.
@@ -101,8 +105,8 @@ constexpr void on_exit(context&, root&) {}
 
 `dispatch(c, event)` передаёт одно событие по `Event const&`. Для каждого
 листа при компиляции выбирается ближайший обработчик. При отсутствии
-`on_event(c, s, event)` поиск продолжается у родителя, после корня — у
-`on_event(c, event)`. В плоской машине после листа сразу проверяется общий
+`on_event(s, event, c)` поиск продолжается у родителя, после корня — у
+`on_event(event, c)`. В плоской машине после листа сразу проверяется общий
 обработчик. Событие должно иметь обработчик на каждом пути. Результат каждой
 найденной перегрузки должен преобразовываться в `machine::next_state_type`.
 
