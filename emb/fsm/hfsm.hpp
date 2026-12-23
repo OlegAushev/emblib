@@ -47,9 +47,6 @@ struct tree_layout : hierarchy<Tree> {
 // A missing on_event(state, event, ctx) or propagate() passes the event to the
 // parent, then to on_event(event, ctx). A transition keeps the common ancestors
 // alive. All exit actions see the old path, all entry actions see the new one.
-// notify and query use the nearest on_notification or on_query, falling back
-// to the two-argument overload after the root. Only dispatch can propagate
-// past a matching handler or perform a transition.
 template<typename Tree>
 using hierarchical_state_machine = detail::machine<detail::tree_layout<Tree>>;
 

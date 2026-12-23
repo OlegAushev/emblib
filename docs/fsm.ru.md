@@ -19,8 +19,6 @@ struct running {
 };
 struct run { int ticks; };
 struct tick {};
-struct extend { int ticks; };
-struct time_left {};
 
 using machine = emb::fsm::finite_state_machine<emb::typelist<idle, running>>;
 using result = machine::next_state_type;
@@ -51,29 +49,14 @@ constexpr result on_event(running& s, tick const&, context&)
   return {};
 }
 
-constexpr void on_notification(running& s, extend const& e, context&)
-{
-  if (e.ticks > 0) s.remaining += e.ticks;
-}
-constexpr void on_notification(extend const&, context&) {}
-
-constexpr int on_query(running const& s, time_left const&, context const&)
-{
-  return s.remaining;
-}
-constexpr int on_query(time_left const&, context const&) { return 0; }
-
 static_assert([] {
   context c;
   machine::start(c, idle{});
-  machine::dispatch(c, run{1});
-  machine::notify(c, extend{1});
-  if (machine::query(c, time_left{}) != 2) return false;
+  machine::dispatch(c, run{2});
   machine::dispatch(c, tick{});
   if (!c.output || state_of(c).get<running>().remaining != 1) return false;
   machine::dispatch(c, tick{});
   if (c.output || !state_of(c).is<idle>()) return false;
-  if (machine::query(c, time_left{}) != 0) return false;
   machine::stop(c);
   return !state_of(c).active();
 }());
@@ -81,8 +64,9 @@ static_assert([] {
 } // namespace pump
 ```
 
-В операциях машины контекст передаётся первым, в обработчиках — последним.
-Общий обработчик получает только событие или запрос и контекст.
+В `start`, `dispatch` и `stop` контекст передаётся первым. В обработчиках
+`on_entry`, `on_exit` и `on_event` он всегда последний. Общий обработчик
+`on_event` получает только событие и контекст.
 
 Обе перегрузки `state_of` возвращают ссылку на одно хранилище. Все функции
 машина находит через ADL. Объявите их в пространстве имён контекста или
@@ -119,34 +103,12 @@ constexpr void on_exit(root&, context&) {}
 аргументы листу. Составные состояния конструируются без аргументов и могут
 быть неперемещаемыми.
 
-## События, уведомления и запросы
-
-| Вызов | Обработчик | Результат обработчика |
-| --- | --- | --- |
-| `dispatch(c, event)` | `on_event(State&, Event const&, Context&)` | Преобразуется в `machine::next_state_type` |
-| `notify(c, event)` | `on_notification(State&, Event const&, Context&)` | `void` |
-| `query(c, request)` | `on_query(State const&, Query const&, Context const&)` | Значение одного и того же типа для всех обработчиков |
-
-Для каждой операции компилятор выбирает ближайший обработчик на пути от
-каждого листа до корня. Если обработчика нет на всём пути, используется общая
-перегрузка без аргумента состояния. В плоской машине её ищут сразу после листа.
-Вызов недоступен, если хотя бы один лист остался без обработчика или хотя бы
-одна подходящая перегрузка возвращает недопустимый тип.
-
-`notify` позволяет изменить данные состояния и контекста без выхода из
-состояния и повторного входа. В примере `extend` продлевает работу насоса,
-а в `idle` уведомление принимает пустой общий обработчик. Один тип события
-можно использовать с `dispatch` и `notify`: каждый вызов ищет перегрузки
-только своего обработчика.
-
-`query` принимает `Context const&` и возвращает результат `on_query` по
-значению. Тип выводится автоматически. `void`, ссылки и расхождение типов
-результата даже при неявной преобразуемости запрещены. Если значение содержит
-указатель или представление данных, за срок жизни этих данных отвечает
-пользователь.
-
-Только `dispatch` интерпретирует результат как запрос перехода или передачи
-события следующему обработчику:
+`dispatch(c, event)` передаёт одно событие по `Event const&`. Для каждого
+листа при компиляции выбирается ближайший обработчик. При отсутствии
+`on_event(s, event, c)` поиск продолжается у родителя, после корня — у
+`on_event(event, c)`. В плоской машине после листа сразу проверяется общий
+обработчик. Событие должно иметь обработчик на каждом пути. Результат каждой
+найденной перегрузки должен преобразовываться в `machine::next_state_type`.
 
 * `return {};` в функции с явным типом результата `machine::next_state_type`
   и `return machine::no_transition();` завершают обработку на месте.
@@ -185,16 +147,15 @@ constexpr void on_exit(root&, context&) {}
 перемещать или напрямую переключать на другое состояние. Для вызова действий
 выхода владелец должен вызвать `stop(c)` до разрушения контекста.
 
-Повторный `start`, а также `stop`, `dispatch`, `notify`, `query` и `visit`
-на неактивной машине вызывают `EMB_PANIC` и в Release.
+Повторный `start`, а также `dispatch`, `stop` и `visit` на неактивной машине
+вызывают `EMB_PANIC` и в Release.
 
-Из обработчиков, действий входа и выхода и посетителя `visit` можно вызывать
-`query` и `visit`, в том числе рекурсивно. Вложенный `start`, `stop`,
-`dispatch` или `notify` с тем же хранилищем вызывает `EMB_PANIC`, даже если
-посетитель захватил изменяемую ссылку на контекст. Другими экземплярами
-машины можно управлять независимо. Проверка повторного входа использует флаг
-в хранилище, в том числе при `query` и `visit`. Доступ из нескольких потоков
-или прерываний требует внешней синхронизации.
+Из `on_entry`, `on_exit`, `on_event` и самого посетителя можно вызывать
+`visit`. Вложенный вызов `start`, `stop` или `dispatch` с тем же хранилищем
+вызывает `EMB_PANIC`, даже если посетитель захватил изменяемую ссылку на
+контекст. Другими экземплярами машины можно управлять независимо. Проверка
+повторного входа использует флаг в хранилище, в том числе при `visit`.
+Доступ из нескольких потоков или прерываний требует внешней синхронизации.
 
 `emb::fsm::command::read<Channel>(c)` выбирает источник по текущему листу.
 `deliver<Channel>(c)` сначала читает команду, затем передаёт событие в

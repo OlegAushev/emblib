@@ -6,8 +6,6 @@ namespace {
 using namespace emb::fsm;
 enum class operation {
   dispatch,
-  notify,
-  query,
   start,
   stop,
   visit
@@ -27,9 +25,6 @@ using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
 template<typename M>
 struct context {
   typename M::state_type path;
-  struct probe {
-    context* observer = nullptr;
-  };
   context* target = nullptr;
   operation inner{};
   int trigger = 1;
@@ -50,12 +45,6 @@ struct context {
     case operation::dispatch:
       M::dispatch(*this, tick{});
       break;
-    case operation::notify:
-      M::notify(*this, tick{});
-      break;
-    case operation::query:
-      (void)M::query(*this, probe{this});
-      break;
     case operation::start:
       M::start(*this, leaf{});
       break;
@@ -70,9 +59,9 @@ struct context {
 
   constexpr void callback()
   {
-    // Nested inspections must leave the enclosing operation guarded.
+    // A nested visit must leave the enclosing operation guarded.
     auto const id = path.visit([](auto const& s) { return s.id; });
-    if (path.template is<leaf>() && id == M::query(*this, probe{})) ++calls;
+    if (path.template is<leaf>() && id == path.id()) ++calls;
     // Only attempt one nested call. Without a guard it would finish normally.
     if (target && calls == trigger) target->invoke(inner);
   }
@@ -91,16 +80,6 @@ struct context {
   {
     c.callback();
     return M::template transition_to<leaf>();
-  }
-  friend constexpr void on_notification(leaf&, tick const&, context& c)
-  {
-    c.callback();
-  }
-  friend constexpr int on_query(leaf const& s, probe const& p, context const&)
-  {
-    // A callback can hold a mutable alias even though the context is const.
-    if (p.observer) p.observer->callback();
-    return s.id;
   }
 };
 
@@ -130,10 +109,8 @@ concept allowed = requires {
 template<typename M, operation Outer, int Trigger = 1>
 constexpr bool guarded =
     !allowed<M, Outer != operation::start, Outer, operation::dispatch, Trigger>
-    && !allowed<M, Outer != operation::start, Outer, operation::notify, Trigger>
     && !allowed<M, Outer != operation::start, Outer, operation::start, Trigger>
     && !allowed<M, Outer != operation::start, Outer, operation::stop, Trigger>
-    && allowed<M, Outer != operation::start, Outer, operation::query, Trigger>
     && allowed<M, Outer != operation::start, Outer, operation::visit, Trigger>;
 
 template<typename M>
@@ -141,19 +118,13 @@ constexpr bool execution()
 {
   using enum operation;
   static_assert(!allowed<M, false, dispatch>
-                && !allowed<M, false, notify>
-                && !allowed<M, false, query>
                 && !allowed<M, false, stop>
                 && !allowed<M, false, visit>);
   static_assert(!allowed<M, true, start>);
   static_assert(guarded<M, dispatch>
                 && guarded<M, dispatch, 2>
                 && guarded<M, dispatch, 3>);
-  static_assert(guarded<M, start>
-                && guarded<M, stop>
-                && guarded<M, visit>
-                && guarded<M, notify>
-                && guarded<M, query>);
+  static_assert(guarded<M, start> && guarded<M, stop> && guarded<M, visit>);
   static_assert(
       !requires(context<M>& c) { c.path.leaf_.template emplace<leaf>(); });
   context<M> a, b;

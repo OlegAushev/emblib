@@ -32,7 +32,6 @@ struct cancel {
   bool enabled;
 };
 struct partial {};
-struct count {};
 struct bubble {};
 struct unknown {};
 
@@ -203,37 +202,6 @@ constexpr result on_event(advance const&, machine const&)
   return {};
 }
 
-constexpr void on_notification(running& s, run const&, machine&)
-{
-  ++s.count;
-}
-constexpr void on_notification(ready&, run const&, machine& m)
-{
-  m.trace.add('!');
-}
-constexpr void on_notification(run const&, machine& m)
-{
-  m.trace.add('?');
-}
-constexpr void on_notification(running&, partial const&, machine&) {}
-
-constexpr int on_query(running const& s, count const&, machine const&)
-{
-  return s.count;
-}
-constexpr int on_query(ready const&, count const&, machine const&)
-{
-  return -1;
-}
-constexpr int on_query(count const&, machine const&)
-{
-  return 0;
-}
-constexpr int on_query(running const&, partial const&, machine const&)
-{
-  return 0;
-}
-
 static_assert(!std::is_default_constructible_v<fsm>);
 static_assert(!std::is_constructible_v<fsm, active>);
 static_assert(!std::is_copy_constructible_v<fsm::state_type>);
@@ -257,22 +225,9 @@ template<typename E>
 concept dispatchable =
     requires(machine& m, E const& e) { fsm::dispatch(m, e); };
 
-template<typename E>
-concept notifiable = requires(machine& m, E const& e) { fsm::notify(m, e); };
-
-template<typename Q>
-concept queryable =
-    requires(machine const& m, Q const& q) { fsm::query(m, q); };
-
 static_assert(query<idle, starting, root>);
 static_assert(!query<> && !query<running, running> && !query<warm, unknown>);
 static_assert(!dispatchable<unknown> && !dispatchable<partial>);
-static_assert(!notifiable<unknown> && !notifiable<partial>);
-static_assert(!notifiable<restart>); // An on_event alone is insufficient.
-static_assert(!queryable<unknown> && !queryable<partial>);
-static_assert(
-    std::same_as<decltype(fsm::query(std::declval<machine const&>(), count{})),
-                 int>);
 
 template<typename State, typename... Args>
 concept can_request =
@@ -340,29 +295,6 @@ constexpr bool propagation()
 
 static_assert(paths());
 static_assert(propagation());
-
-constexpr bool notifications()
-{
-  log l;
-  machine m{l};
-  fsm::start(m);
-  fsm::notify(m, run{}); // idle uses the common handler
-  if (l.read() != "PI?" || !m.path.is<idle>() || fsm::query(m, count{}) != 0)
-    return false;
-  fsm::dispatch(m, run{});
-  fsm::notify(m, run{}); // warm inherits through starting
-  if (l.read() != "iRSW" || fsm::query(m, count{}) != 1) return false;
-  fsm::dispatch(m, advance{});
-  fsm::notify(m, run{}); // ready overrides running
-  if (l.read() != "wD!"
-      || m.path.get<running>().count != 1
-      || fsm::query(m, count{}) != -1)
-    return false;
-  fsm::stop(m);
-  return true;
-}
-
-static_assert(notifications());
 
 // Starting directly in a non-initial leaf enters its ancestors and makes
 // their handlers available without entering the default branch.

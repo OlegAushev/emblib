@@ -14,8 +14,8 @@
 
 namespace emb::fsm::detail {
 
-// A visitor or query may inspect a machine already executing a handler.
-// Keep the outer guard in force when the nested inspection returns.
+// A visit can run inside a handler or another visit. Keep the outer guard
+// in force when the nested visit returns.
 class [[nodiscard]] inspection_guard {
   bool& executing_;
   bool const previous_;
