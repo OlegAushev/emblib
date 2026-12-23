@@ -154,7 +154,7 @@ constexpr void on_entry(rolling&, vehicle&) {}
 constexpr void on_exit(rolling&, vehicle&) {}
 
 class vehicle {
-  machine::state_storage path;
+  machine::state_type path;
   friend constexpr auto& state_of(vehicle& v)
   {
     return v.path;

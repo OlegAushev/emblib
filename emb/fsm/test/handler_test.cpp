@@ -30,7 +30,7 @@ using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
 
 template<typename Machine>
 struct context {
-  typename Machine::state_storage path;
+  typename Machine::state_type path;
   friend constexpr auto& state_of(context& c)
   {
     return c.path;
@@ -101,7 +101,7 @@ using fsm = finite_state_machine<emb::typelist<idle>>;
 
 template<bool ConstAccess, bool Entry, bool Exit>
 struct owner {
-  fsm::state_storage path;
+  fsm::state_type path;
   friend constexpr auto& state_of(owner& c)
   {
     return c.path;

@@ -27,8 +27,8 @@ struct flat_layout<typelist<States...>> {
 
 } // namespace detail
 
-// Store one state_storage per context and return it by reference from
-// state_of(ctx) for mutable and const contexts. Pair start(ctx, leaf) with
+// Each context owns one machine::state_type object. Both overloads of
+// state_of(ctx) return it by reference. Pair start(ctx, leaf) with
 // stop(ctx). The free functions on_entry(leaf, ctx) and on_exit(leaf, ctx)
 // are mandatory; dispatch(ctx, event) prefers on_event(leaf, event, ctx)
 // to on_event(event, ctx). Returning {} consumes an event without a transition.

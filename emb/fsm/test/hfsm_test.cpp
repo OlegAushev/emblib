@@ -98,7 +98,7 @@ struct active : leaf<3, 'A', 'a'> {
 using fsm = hierarchical_state_machine<tree>;
 struct machine {
   log& trace;
-  fsm::state_storage path{};
+  fsm::state_type path{};
   friend constexpr auto& state_of(machine& m)
   {
     return m.path;
@@ -204,11 +204,11 @@ constexpr result on_event(advance const&, machine const&)
 
 static_assert(!std::is_default_constructible_v<fsm>);
 static_assert(!std::is_constructible_v<fsm, active>);
-static_assert(!std::is_copy_constructible_v<fsm::state_storage>);
-static_assert(!std::is_move_constructible_v<fsm::state_storage>);
-static_assert(!std::is_copy_assignable_v<fsm::state_storage>);
-static_assert(!std::is_move_assignable_v<fsm::state_storage>);
-static_assert(!std::is_assignable_v<fsm::state_storage&, active>);
+static_assert(!std::is_copy_constructible_v<fsm::state_type>);
+static_assert(!std::is_move_constructible_v<fsm::state_type>);
+static_assert(!std::is_copy_assignable_v<fsm::state_type>);
+static_assert(!std::is_move_assignable_v<fsm::state_type>);
+static_assert(!std::is_assignable_v<fsm::state_type&, active>);
 
 static_assert(
     std::same_as<fsm::state_list, emb::typelist<idle, active, ready, warm>>);
@@ -350,7 +350,7 @@ using graph = composite<top,
                         composite<right, initial<other>>>;
 using model = hierarchical_state_machine<graph>;
 struct ctx {
-  model::state_storage path;
+  model::state_type path;
   log trace;
   friend constexpr auto& state_of(ctx& c)
   {

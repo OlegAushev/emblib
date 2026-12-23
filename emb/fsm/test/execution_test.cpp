@@ -23,7 +23,7 @@ using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
 
 template<typename M>
 struct context {
-  typename M::state_storage path;
+  typename M::state_type path;
   context* target = nullptr;
   operation inner{};
   int trigger = 1;
@@ -140,7 +140,7 @@ static_assert(execution<nested>());
 // A second, unrelated context uses the same machine and a different set of
 // handlers. The leaf and root must receive the very same event object.
 struct relay {
-  nested::state_storage current;
+  nested::state_type current;
   context<nested> receiver;
   tick const* seen = nullptr;
 

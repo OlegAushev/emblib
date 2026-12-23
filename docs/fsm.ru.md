@@ -3,7 +3,7 @@
 `emb::fsm::finite_state_machine<StateList>` и
 `emb::fsm::hierarchical_state_machine<Hierarchy>` предоставляют статические
 операции. Тип контекста выводится при вызове. Каждый контекст владеет своим
-`machine::state_storage`. Машина не выделяет память в куче.
+объектом типа `machine::state_type`. Машина не выделяет память в куче.
 
 ## Плоская машина
 
@@ -24,7 +24,7 @@ using machine = emb::fsm::finite_state_machine<emb::typelist<idle, running>>;
 using result = machine::next_state_type;
 
 struct context {
-  machine::state_storage execution;
+  machine::state_type execution;
   bool output = false;
 };
 

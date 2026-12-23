@@ -134,7 +134,7 @@ concept publishes_states = requires(Context const& c) {
   typename machine_t<Context>::state_list;
   {
     state_of(c)
-  } -> std::same_as<typename machine_t<Context>::state_storage const&>;
+  } -> std::same_as<typename machine_t<Context>::state_type const&>;
 } && typelist_specialization<typename machine_t<Context>::state_list>;
 
 template<typename Channel, typename StateList, typename Context>

@@ -2,7 +2,7 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/state_storage.hpp>
+#include <emb/fsm/detail/storage.hpp>
 
 namespace emb::fsm {
 
@@ -82,7 +82,7 @@ public:
   machine() = delete;
   using state_list = typelist<Leaves...>;
   using next_state_type = typename Layout::result;
-  using state_storage = storage<machine, Layout, state_list>;
+  using state_type = storage<machine, Layout, state_list>;
 
   template<listed_in<nodes> State, typename... Args>
     requires std::constructible_from<typename Layout::template target<State>,
@@ -123,7 +123,7 @@ private:
 
   template<typename Leaf, typename Context>
   static constexpr void leave_path(Context& ctx,
-                                   state_storage& path,
+                                   state_type& path,
                                    std::size_t to)
   {
     // Every exit action can still inspect the entire old path.
@@ -136,7 +136,7 @@ private:
   }
 
   template<typename Context>
-  static constexpr void leave(Context& ctx, state_storage& path, std::size_t to)
+  static constexpr void leave(Context& ctx, state_type& path, std::size_t to)
   {
     // Separate source and target dispatch avoids instantiating all pairs.
     static constexpr std::array exits{&leave_path<Leaves, Context>...};
@@ -145,7 +145,7 @@ private:
 
   template<typename Leaf, typename Context, typename... Args>
   static constexpr void
-  enter(Context& ctx, state_storage& path, std::size_t from, Args&&... args)
+  enter(Context& ctx, state_type& path, std::size_t from, Args&&... args)
   {
     // Construct the entire new path before the first entry action.
     walk<Leaf, true>(from, [&]<typename S> {
@@ -160,7 +160,7 @@ private:
   }
 
   template<typename Context, typename Event>
-  using handler = next_state_type (*)(state_storage&, Event const&, Context&);
+  using handler = next_state_type (*)(state_type&, Event const&, Context&);
 
   // Leaves inheriting a handler share the same table entry point, including
   // explicit propagation. The two-argument ADL overload follows the root.
@@ -171,7 +171,7 @@ private:
   {
     if constexpr (std::same_as<State, void>) {
       if constexpr (has_handler<Context, Event>) {
-        return [](state_storage&, Event const& e, Context& ctx) static
+        return [](state_type&, Event const& e, Context& ctx) static
                    -> next_state_type { return on_event(e, ctx); };
       }
       else
@@ -180,7 +180,7 @@ private:
     else {
       using parent = typename Layout::template parent<State>;
       if constexpr (has_handler<Context, Event, State>) {
-        return [](state_storage& path,
+        return [](state_type& path,
                   Event const& e,
                   Context& ctx) static -> next_state_type {
           next_state_type next = on_event(path.template get<State>(), e, ctx);
@@ -201,7 +201,7 @@ private:
 
   template<typename Context>
   static constexpr void apply(Context& ctx,
-                              state_storage& path,
+                              state_type& path,
                               next_state_type&& next)
   {
     std::visit(
@@ -216,7 +216,7 @@ private:
   }
 public:
   template<listed_in<state_list> Leaf,
-           context_for<state_storage> Context,
+           context_for<state_type> Context,
            typename... Args>
     requires has_actions<Context> && std::constructible_from<Leaf, Args...>
   static constexpr void start(Context& ctx, Args&&... args)
@@ -227,7 +227,7 @@ public:
     enter<Leaf>(ctx, path, 0, std::forward<Args>(args)...);
   }
 
-  template<context_for<state_storage> Context, typename State>
+  template<context_for<state_type> Context, typename State>
     requires has_actions<Context>
           && listed_in<std::remove_cvref_t<State>, state_list>
           && std::constructible_from<std::remove_cvref_t<State>, State>
@@ -236,7 +236,7 @@ public:
     start<std::remove_cvref_t<State>>(ctx, std::forward<State>(state));
   }
 
-  template<context_for<state_storage> Context>
+  template<context_for<state_type> Context>
     requires has_actions<Context>
           && Layout::hierarchical
           && std::default_initializable<typename Layout::initial_state>
@@ -245,7 +245,7 @@ public:
     start<typename Layout::initial_state>(ctx);
   }
 
-  template<context_for<state_storage> Context>
+  template<context_for<state_type> Context>
     requires has_actions<Context>
   static constexpr void stop(Context& ctx)
   {
@@ -255,7 +255,7 @@ public:
     leave(ctx, path, 0);
   }
 
-  template<context_for<state_storage> Context, typename Event>
+  template<context_for<state_type> Context, typename Event>
     requires has_actions<Context>
           && (valid_results<next_state_type, Context, Event>(nodes{}))
           && (!std::is_null_pointer_v<

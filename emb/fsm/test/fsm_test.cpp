@@ -31,7 +31,7 @@ struct destroyed {
 using fsm =
     emb::fsm::finite_state_machine<emb::typelist<opened, closed, destroyed>>;
 using result = fsm::next_state_type;
-using storage = fsm::state_storage;
+using storage = fsm::state_type;
 
 struct context {
   int open_entries = 0;
