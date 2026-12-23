@@ -8,6 +8,9 @@ struct reopen {
 };
 struct close {};
 struct update {};
+struct width {
+  int scale = 1;
+};
 struct destroy {};
 struct unknown {};
 
@@ -115,6 +118,24 @@ constexpr auto on_event(reopen const& e, context const&)
   return fsm::transition_to<opened>(e.width);
 }
 
+constexpr void on_notification(opened& s, update const&, context&)
+{
+  ++s.count;
+}
+constexpr void on_notification(update const&, context& c)
+{
+  ++c.updates;
+}
+
+constexpr int on_query(opened const& s, width const& q, context const&)
+{
+  return s.width * q.scale;
+}
+constexpr int on_query(width const&, context const&)
+{
+  return 0;
+}
+
 template<typename... S>
 concept query = requires(storage const& s) { s.is_any_of<S...>(); };
 template<typename S>
@@ -209,5 +230,41 @@ constexpr bool self_transition()
 
 static_assert(transitions());
 static_assert(self_transition());
+
+constexpr bool notifications()
+{
+  context c;
+  fsm::start(c, closed{});
+  fsm::notify(c, update{});
+  if (c.updates != 1 || !state_of(c).is<closed>()) return false;
+  fsm::dispatch(c, open{});
+  fsm::notify(c, update{});
+  fsm::dispatch(c, update{}); // Same input, independent handlers.
+  if (c.updates != 2
+      || state_of(c).get<opened>().count != 1
+      || c.open_entries != 1
+      || c.open_exits != 0)
+    return false;
+  fsm::stop(c);
+  return true;
+}
+
+static_assert(notifications());
+
+constexpr bool queries()
+{
+  context c;
+  auto const& view = c;
+  fsm::start(c, closed{});
+  if (fsm::query(view, width{}) != 0) return false;
+  fsm::dispatch(c, reopen{3});
+  auto const previous = fsm::query(view, width{2});
+  fsm::dispatch(c, close{});
+  if (previous != 6 || fsm::query(view, width{}) != 0) return false;
+  fsm::stop(c);
+  return true;
+}
+
+static_assert(queries());
 
 } // namespace

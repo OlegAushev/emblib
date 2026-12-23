@@ -14,6 +14,24 @@
 
 namespace emb::fsm::detail {
 
+// A visitor or query may inspect a machine already executing a handler.
+// Keep the outer guard in force when the nested inspection returns.
+class [[nodiscard]] inspection_guard {
+  bool& executing_;
+  bool const previous_;
+public:
+  constexpr explicit inspection_guard(bool& executing) noexcept
+      : executing_(executing), previous_(std::exchange(executing, true))
+  {
+  }
+  inspection_guard(inspection_guard const&) = delete;
+  inspection_guard& operator=(inspection_guard const&) = delete;
+  constexpr ~inspection_guard()
+  {
+    executing_ = previous_;
+  }
+};
+
 template<typename S>
 concept state_with_id = requires {
   requires std::integral<std::remove_cv_t<decltype(S::id)>>
@@ -56,7 +74,7 @@ class storage<Machine, Layout, typelist<Leaves...>> {
   using first = typelist_element_t<0, typelist<Leaves...>>;
   [[no_unique_address]] typename Layout::levels levels_;
   std::variant<std::monostate, Leaves...> leaf_;
-  bool executing_ = false;
+  mutable bool executing_ = false;
 
   template<typename S>
   constexpr auto& slot(this auto& self)
@@ -124,7 +142,8 @@ public:
   template<typename Visitor>
   constexpr decltype(auto) visit(Visitor&& visitor) const
   {
-    EMB_PRE(active());
+    inspection_guard guard(executing_);
+    if (!active()) EMB_PANIC("fsm: visit while inactive");
     using result = std::invoke_result_t<Visitor, first const&>;
     static_assert(
         (std::same_as<result, std::invoke_result_t<Visitor, Leaves const&>>

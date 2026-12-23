@@ -2,6 +2,7 @@
 
 #if __cplusplus >= 202300
 
+#include <emb/fsm/detail/handler.hpp>
 #include <emb/fsm/detail/storage.hpp>
 
 namespace emb::fsm {
@@ -27,28 +28,6 @@ template<typename Context, typename... States>
 consteval bool check_actions(typelist<States...>)
 {
   return (state_actions<Context, States> && ...);
-}
-
-// Only an absent overload permits fallback. A callable handler returning a
-// wrong type must reject dispatch, including handlers reached by propagation.
-template<typename Context, typename Event, typename... State>
-concept has_handler = requires(State&... s, Event const& e, Context& ctx) {
-  on_event(s..., e, ctx);
-};
-
-template<typename Result, typename Context, typename Event, typename... State>
-concept valid_handler = !has_handler<Context, Event, State...>
-                     || requires(State&... s, Event const& e, Context& ctx) {
-                          {
-                            on_event(s..., e, ctx)
-                          } -> std::convertible_to<Result>;
-                        };
-
-template<typename Result, typename Context, typename Event, typename... States>
-consteval bool valid_results(typelist<States...>)
-{
-  return valid_handler<Result, Context, Event>
-      && (valid_handler<Result, Context, Event, States> && ...);
 }
 
 // One guard spans the handler, state replacement and all exit/entry actions.
@@ -159,44 +138,53 @@ private:
     });
   }
 
-  template<typename Context, typename Event>
-  using handler = next_state_type (*)(state_type&, Event const&, Context&);
+  template<typename Operation, typename Context, typename Input>
+  using handlers = handler_set<Layout, Operation, Context, Input>;
 
-  // Leaves inheriting a handler share the same table entry point, including
-  // explicit propagation. The two-argument ADL overload follows the root.
-  // Deduce nullptr_t for an unhandled event: comparing instrumented function
-  // addresses with nullptr need not be a constant expression on GCC.
-  template<typename State, typename Context, typename Event>
-  static consteval auto handler_for()
+  // Only the resolved owner specializes the wrapper. Leaves inheriting a
+  // handler share its entry point, including the rest of the propagation path.
+  template<typename Operation,
+           typename Path,
+           typename Context,
+           typename Input,
+           typename... State>
+  static consteval auto make_handler(typelist<State...>)
   {
-    if constexpr (std::same_as<State, void>) {
-      if constexpr (has_handler<Context, Event>) {
-        return [](state_type&, Event const& e, Context& ctx) static
-                   -> next_state_type { return on_event(e, ctx); };
-      }
-      else
-        return nullptr;
-    }
-    else {
-      using parent = typename Layout::template parent<State>;
-      if constexpr (has_handler<Context, Event, State>) {
-        return [](state_type& path,
-                  Event const& e,
-                  Context& ctx) static -> next_state_type {
-          next_state_type next = on_event(path.template get<State>(), e, ctx);
-          if constexpr (Layout::hierarchical) {
-            constexpr auto up = handler_for<parent, Context, Event>();
-            if constexpr (!std::is_null_pointer_v<decltype(up)>) {
-              if (std::holds_alternative<propagate_t>(next))
-                return up(path, e, ctx);
-            }
+    return +[](Path& path,
+               Input const& input,
+               Context& ctx) static -> decltype(auto) {
+      if constexpr (std::same_as<Operation, event_operation>) {
+        next_state_type next =
+            Operation::call(path.template get<State>()..., input, ctx);
+        if constexpr (Layout::hierarchical && sizeof...(State) != 0) {
+          using node = typelist_element_t<0, typelist<State...>>;
+          using parent = typename Layout::template parent<node>;
+          using set = handlers<Operation, Context, Input>;
+          using above = typename set::template owner<parent>;
+          if constexpr (!std::is_void_v<above>) {
+            constexpr auto up =
+                make_handler<Operation, Path, Context, Input>(above{});
+            if (std::holds_alternative<propagate_t>(next))
+              return up(path, input, ctx);
           }
-          return next;
-        };
+        }
+        return next;
       }
       else
-        return handler_for<parent, Context, Event>();
-    }
+        return Operation::call(path.template get<State>()..., input, ctx);
+    };
+  }
+
+  template<typename Operation, typename Path, typename Context, typename Input>
+  static constexpr decltype(auto) invoke(Path& path,
+                                         Input const& input,
+                                         Context& ctx)
+  {
+    using set = handlers<Operation, Context, Input>;
+    static constexpr std::array table{
+        make_handler<Operation, Path, Context, Input>(
+            typename set::template owner<Leaves>{})...};
+    return table[path.leaf_.index() - 1](path, input, ctx);
   }
 
   template<typename Context>
@@ -257,19 +245,34 @@ public:
 
   template<context_for<state_type> Context, typename Event>
     requires has_actions<Context>
-          && (valid_results<next_state_type, Context, Event>(nodes{}))
-          && (!std::is_null_pointer_v<
-                  decltype(handler_for<Leaves, Context, Event>())>
-              && ...)
+          && handlers<event_operation, Context, Event>::valid
   static constexpr void dispatch(Context& ctx, Event const& event)
   {
     auto& path = state_of(ctx);
     execution_guard guard(path.executing_);
     if (!path.active()) EMB_PANIC("fsm: dispatch while inactive");
-    static constexpr std::array<handler<Context, Event>, sizeof...(Leaves)>
-        handlers{handler_for<Leaves, Context, Event>()...};
-    auto const handle = handlers[path.leaf_.index() - 1];
-    apply(ctx, path, handle(path, event, ctx));
+    apply(ctx, path, invoke<event_operation>(path, event, ctx));
+  }
+
+  template<context_for<state_type> Context, typename Event>
+    requires handlers<notification_operation, Context, Event>::valid
+  static constexpr void notify(Context& ctx, Event const& event)
+  {
+    auto& path = state_of(ctx);
+    execution_guard guard(path.executing_);
+    if (!path.active()) EMB_PANIC("fsm: notify while inactive");
+    invoke<notification_operation>(path, event, ctx);
+  }
+
+  template<context_for<state_type> Context, typename Query>
+    requires handlers<query_operation, Context const, Query>::valid
+  [[nodiscard]] static constexpr decltype(auto) query(Context const& ctx,
+                                                      Query const& request)
+  {
+    auto const& path = state_of(ctx);
+    inspection_guard guard(path.executing_);
+    if (!path.active()) EMB_PANIC("fsm: query while inactive");
+    return invoke<query_operation>(path, request, ctx);
   }
 };
 
