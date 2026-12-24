@@ -234,4 +234,25 @@ constexpr bool active_leaf()
 
 static_assert(active_leaf());
 
+constexpr bool fold_leaf()
+{
+  context c;
+  fsm::start(c, opened{});
+  auto& path = state_of(c);
+  auto count = path.fold_active(7, [](int n, auto& s) {
+    if constexpr (std::same_as<decltype(s), opened&>) ++s.count;
+    return n + 1;
+  });
+  if (count != 8 || path.get<opened>().count != 1) return false;
+  fsm::dispatch(c, close{});
+  auto matches = std::as_const(path).fold_active(0, [](int, auto& s) {
+    return std::same_as<decltype(s), closed const&>;
+  });
+  static_assert(std::same_as<decltype(matches), int>);
+  fsm::stop(c);
+  return matches == 1;
+}
+
+static_assert(fold_leaf());
+
 } // namespace

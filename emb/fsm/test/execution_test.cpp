@@ -14,7 +14,9 @@ enum class operation {
   visit,
   const_visit,
   for_each_active,
-  const_for_each_active
+  const_for_each_active,
+  fold_active,
+  const_fold_active
 };
 struct tick {
   constexpr tick() = default;
@@ -48,6 +50,10 @@ struct context {
 
   constexpr void invoke(operation op)
   {
+    auto count = [this](int n, auto&) {
+      callback();
+      return n + 1;
+    };
     switch (op) {
     case operation::dispatch:
       M::dispatch(*this, tick{});
@@ -69,6 +75,12 @@ struct context {
       break;
     case operation::const_for_each_active:
       std::as_const(path).for_each_active([this](auto const&) { callback(); });
+      break;
+    case operation::fold_active:
+      (void)path.fold_active(0, count);
+      break;
+    case operation::const_fold_active:
+      (void)std::as_const(path).fold_active(0, count);
       break;
     }
   }
@@ -136,7 +148,9 @@ consteval bool guarded()
       && allowed<M, active, Outer, visit, Trigger>
       && allowed<M, active, Outer, const_visit, Trigger>
       && allowed<M, active, Outer, for_each_active, Trigger>
-      && allowed<M, active, Outer, const_for_each_active, Trigger>;
+      && allowed<M, active, Outer, const_for_each_active, Trigger>
+      && allowed<M, active, Outer, fold_active, Trigger>
+      && allowed<M, active, Outer, const_fold_active, Trigger>;
 }
 
 template<typename M>
@@ -148,7 +162,9 @@ constexpr bool execution()
                 && !allowed<M, false, visit>
                 && !allowed<M, false, const_visit>
                 && !allowed<M, false, for_each_active>
-                && !allowed<M, false, const_for_each_active>);
+                && !allowed<M, false, const_for_each_active>
+                && !allowed<M, false, fold_active>
+                && !allowed<M, false, const_fold_active>);
   static_assert(!allowed<M, true, start>);
   static_assert(guarded<M, dispatch>()
                 && guarded<M, dispatch, 2>()
@@ -157,10 +173,13 @@ constexpr bool execution()
   static_assert(guarded<M, visit>() && guarded<M, const_visit>());
   static_assert(guarded<M, for_each_active>()
                 && guarded<M, const_for_each_active>());
+  static_assert(guarded<M, fold_active>() && guarded<M, const_fold_active>());
   if constexpr (std::same_as<M, nested>) {
     // Check the leaf after the visitor has already returned from the root.
     static_assert(guarded<M, for_each_active, 2>()
                   && guarded<M, const_for_each_active, 2>());
+    static_assert(guarded<M, fold_active, 2>()
+                  && guarded<M, const_fold_active, 2>());
   }
   static_assert(
       !requires(context<M>& c) { c.path.leaf_.template emplace<leaf>(); });

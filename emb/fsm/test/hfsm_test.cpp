@@ -339,6 +339,57 @@ constexpr bool active_path()
 
 static_assert(active_path());
 
+struct path_log : log {
+  constexpr explicit path_log(char prefix)
+  {
+    add(prefix);
+  }
+  constexpr path_log(path_log&&) = default;
+  constexpr path_log& operator=(path_log&&) = default;
+};
+
+struct append_entry {
+  int calls = 0;
+  constexpr append_entry() = default;
+  append_entry(append_entry const&) = delete;
+
+  template<typename S>
+  constexpr path_log operator()(path_log path, S& s) &
+  {
+    static_assert(!std::is_const_v<S>);
+    ++calls;
+    path.add(S::entry);
+    if constexpr (std::same_as<S, running>) ++s.count;
+    return path;
+  }
+};
+
+constexpr bool fold_path()
+{
+  log l;
+  machine m{l};
+  fsm::start(m, warm{});
+  append_entry append;
+  auto path = m.path.fold_active(path_log{'>'}, std::move(append));
+  if (path.read() != ">PRSW"
+      || append.calls != 4
+      || m.path.get<running>().count != 1)
+    return false;
+
+  // The root has no id. A false result must still reach the leaf.
+  int calls = 0;
+  auto const& states = m.path;
+  bool all_have_id = states.fold_active(true, [&]<typename S>(bool all, S& s) {
+    static_assert(std::is_const_v<S>);
+    ++calls;
+    return all && requires { s.id; };
+  });
+  fsm::stop(m);
+  return !all_have_id && calls == 4;
+}
+
+static_assert(fold_path());
+
 // Starting directly in a non-initial leaf enters its ancestors and makes
 // their handlers available without entering the default branch.
 constexpr bool explicit_start()

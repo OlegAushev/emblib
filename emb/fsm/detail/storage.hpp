@@ -173,6 +173,15 @@ public:
       std::invoke(visitor, state);
     });
   }
+
+  // Fold the active path from root to leaf, keeping the accumulator type T.
+  template<typename T, typename F>
+  [[nodiscard]] constexpr T fold_active(this auto& self, T init, F&& f)
+  {
+    self.for_each_active(
+        [&](auto& state) { init = std::invoke(f, std::move(init), state); });
+    return init;
+  }
 };
 
 } // namespace emb::fsm::detail
