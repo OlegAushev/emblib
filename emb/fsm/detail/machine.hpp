@@ -49,27 +49,15 @@ consteval bool check_actions(typelist<States...>)
   return (state_actions<Context, States> && ...);
 }
 
-// Only an absent overload permits fallback. A callable handler returning a
-// wrong type must reject dispatch, including handlers reached by propagation.
 template<typename Context, typename Event, typename... State>
-concept has_handler = requires(State&... s, Event const& e, Context& ctx) {
-  on_event(s..., e, ctx);
-};
+using handler_return_t = decltype(on_event(std::declval<State&>()...,
+                                           std::declval<Event const&>(),
+                                           std::declval<Context&>()));
 
-template<typename Result, typename Context, typename Event, typename... State>
-concept valid_handler = !has_handler<Context, Event, State...>
-                     || requires(State&... s, Event const& e, Context& ctx) {
-                          {
-                            on_event(s..., e, ctx)
-                          } -> std::convertible_to<Result>;
-                        };
-
-template<typename Result, typename Context, typename Event, typename... States>
-consteval bool valid_results(typelist<States...>)
-{
-  return valid_handler<Result, Context, Event>
-      && (valid_handler<Result, Context, Event, States> && ...);
-}
+// Only an absent overload permits fallback.
+template<typename Context, typename Event, typename... State>
+concept has_handler =
+    requires { typename handler_return_t<Context, Event, State...>; };
 
 // One guard spans the handler, state replacement and all exit/entry actions.
 class [[nodiscard]] execution_guard {
@@ -103,6 +91,16 @@ public:
   using state_list = typelist<Leaves...>;
   using next_state_type = typename Layout::result;
   using state_type = storage<machine, Layout, state_list>;
+
+  // All handlers for one event and context either return transitions alone
+  // or return result<T> with the same T. dispatch applies the transition
+  // and returns the value of the last handler invoked.
+  template<typename T>
+    requires std::is_object_v<T> && std::is_move_constructible_v<T>
+  struct result {
+    next_state_type transition;
+    T value;
+  };
 
   template<listed_in<nodes> State, typename... Args>
     requires std::constructible_from<typename Layout::template target<State>,
@@ -181,44 +179,98 @@ private:
     });
   }
 
-  template<typename Context, typename Event>
-  using handler = next_state_type (*)(state_type&, Event const&, Context&);
+  // A leaf, a transition tag and next_state_type all use the same table
+  // signature. A typed handler must return this machine's exact result<T>.
+  template<typename R>
+  struct handler_traits {
+    using type = next_state_type;
+    using value_type = void;
+    static constexpr bool valid = std::convertible_to<R, type>;
 
-  // Leaves inheriting a handler share the same table entry point, including
-  // explicit propagation. The two-argument ADL overload follows the root.
-  // Deduce nullptr_t for an unhandled event: comparing instrumented function
-  // addresses with nullptr need not be a constant expression on GCC.
+    static constexpr auto const& transition(type const& r)
+    {
+      return r;
+    }
+  };
+
+  template<typename T>
+  struct handler_traits<result<T>> {
+    using type = result<T>;
+    using value_type = T;
+    static constexpr bool valid = true;
+
+    static constexpr auto const& transition(type const& r)
+    {
+      return r.transition;
+    }
+  };
+
+  // State is empty for the common handler. The table points directly to the
+  // nearest handler, so leaves that inherit one share the same entry point.
+  template<typename Context, typename Event, typename... State>
+  struct handler {
+    using traits = handler_traits<handler_return_t<Context, Event, State...>>;
+    using R = typename traits::type;
+
+    static constexpr R invoke(state_type& path, Event const& e, Context& ctx)
+    {
+      if constexpr (Layout::hierarchical && sizeof...(State) != 0) {
+        using parent = typename Layout::template parent<State...>;
+        using up = decltype(handler_for<parent, Context, Event>());
+        if constexpr (!std::is_void_v<up>) {
+          R r = on_event(path.template get<State>()..., e, ctx);
+          if (std::holds_alternative<propagate_t>(traits::transition(r)))
+            return up::invoke(path, e, ctx);
+          return r;
+        }
+      }
+      return on_event(path.template get<State>()..., e, ctx);
+    }
+  };
+
+  // Deduce void for an unhandled path. This keeps coverage checks independent
+  // of function addresses, including under sanitizer instrumentation.
   template<typename State, typename Context, typename Event>
   static consteval auto handler_for()
   {
     if constexpr (std::same_as<State, void>) {
-      if constexpr (has_handler<Context, Event>) {
-        return [](state_type&, Event const& e, Context& ctx) static
-                   -> next_state_type { return on_event(e, ctx); };
-      }
-      else
-        return nullptr;
+      if constexpr (has_handler<Context, Event>)
+        return handler<Context, Event>{};
     }
+    else if constexpr (has_handler<Context, Event, State>)
+      return handler<Context, Event, State>{};
+    else
+      return handler_for<typename Layout::template parent<State>,
+                         Context,
+                         Event>();
+  }
+
+  template<typename State, typename Context, typename Event>
+  using handler_t = decltype(handler_for<State, Context, Event>());
+
+  // Infer the signature from the first leaf's path, then check every callable
+  // overload, even a parent or common handler hidden by a leaf.
+  using first = typelist_element_t<0, state_list>;
+  template<typename Context, typename Event>
+  using signature = typename handler_t<first, Context, Event>::traits;
+
+  template<typename T, typename Context, typename Event, typename... State>
+  static consteval bool valid_handler()
+  {
+    if constexpr (!has_handler<Context, Event, State...>)
+      return true;
     else {
-      using parent = typename Layout::template parent<State>;
-      if constexpr (has_handler<Context, Event, State>) {
-        return [](state_type& path,
-                  Event const& e,
-                  Context& ctx) static -> next_state_type {
-          next_state_type next = on_event(path.template get<State>(), e, ctx);
-          if constexpr (Layout::hierarchical) {
-            constexpr auto up = handler_for<parent, Context, Event>();
-            if constexpr (!std::is_null_pointer_v<decltype(up)>) {
-              if (std::holds_alternative<propagate_t>(next))
-                return up(path, e, ctx);
-            }
-          }
-          return next;
-        };
-      }
-      else
-        return handler_for<parent, Context, Event>();
+      using traits = typename handler<Context, Event, State...>::traits;
+      return traits::valid && std::same_as<T, typename traits::value_type>;
     }
+  }
+
+  template<typename Context, typename Event, typename... States>
+  static consteval bool valid_results(typelist<States...>)
+  {
+    using T = typename signature<Context, Event>::value_type;
+    return valid_handler<T, Context, Event>()
+        && (valid_handler<T, Context, Event, States>() && ...);
   }
 
   template<typename Context>
@@ -279,19 +331,25 @@ public:
 
   template<context_for<state_type> Context, typename Event>
     requires has_actions<Context>
-          && (valid_results<next_state_type, Context, Event>(nodes{}))
-          && (!std::is_null_pointer_v<
-                  decltype(handler_for<Leaves, Context, Event>())>
-              && ...)
-  static constexpr void dispatch(Context& ctx, Event const& event)
+          && (!std::is_void_v<handler_t<Leaves, Context, Event>> && ...)
+          && (valid_results<Context, Event>(nodes{}))
+  static constexpr auto dispatch(Context& ctx, Event const& event) ->
+      typename signature<Context, Event>::value_type
   {
     auto& path = state_of(ctx);
     execution_guard guard(path.executing_);
     if (!path.active()) EMB_PANIC("fsm: dispatch while inactive");
-    static constexpr std::array<handler<Context, Event>, sizeof...(Leaves)>
-        handlers{handler_for<Leaves, Context, Event>()...};
+    using T = typename signature<Context, Event>::value_type;
+    static constexpr std::array handlers{
+        &handler_t<Leaves, Context, Event>::invoke...};
     auto const handle = handlers[path.leaf_.index() - 1];
-    apply(ctx, path, handle(path, event, ctx));
+    if constexpr (std::is_void_v<T>)
+      apply(ctx, path, handle(path, event, ctx));
+    else {
+      auto r = handle(path, event, ctx);
+      apply(ctx, path, std::move(r.transition));
+      return T(std::move(r.value));
+    }
   }
 };
 

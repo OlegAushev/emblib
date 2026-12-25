@@ -33,7 +33,8 @@ struct flat_layout<typelist<States...>> {
 // by default. Setting its static constexpr bool has_entry_action or
 // has_exit_action to false requires the corresponding overload to be absent.
 // dispatch(ctx, event) prefers on_event(leaf, event, ctx) to on_event(event, ctx).
-// Returning {} consumes an event without a transition.
+// If all handlers for the event return result<T>, dispatch returns the value
+// after applying the transition. For transition-only handlers it returns void.
 template<typename StateList>
 using finite_state_machine = detail::machine<detail::flat_layout<StateList>>;
 
