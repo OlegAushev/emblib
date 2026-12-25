@@ -53,22 +53,22 @@ struct stop {};
 
 template<typename M>
 constexpr auto on_event(start const& e, context<M>&) ->
-    typename M::template result<bool>
+    typename M::template reaction<bool>
 {
   if (e.ticks <= 0) return {{}, false};
-  return {running{e.ticks}, true};
+  return {.transition = running{e.ticks}, .output = true};
 }
 
 template<typename M>
 constexpr auto on_event(idle const&, tick const&, context<M> const&) ->
-    typename M::template result<int>
+    typename M::template reaction<int>
 {
   return {{}, 0};
 }
 
 template<typename M>
 constexpr auto on_event(running& s, tick const&, context<M>&) ->
-    typename M::template result<int>
+    typename M::template reaction<int>
 {
   if (--s.remaining == 0) return {idle{}, 0};
   return {M::no_transition(), s.remaining};
@@ -106,10 +106,10 @@ constexpr bool replies()
 static_assert(replies<flat>());
 static_assert(replies<nested>());
 
-// The same machine and event can have a different reply in another context.
+// The same machine and event can have a different output in another context.
 struct other_context : context<flat> {};
 
-constexpr flat::result<int> on_event(start const& e, other_context&)
+constexpr flat::reaction<int> on_event(start const& e, other_context&)
 {
   return {{}, e.ticks};
 }
@@ -134,7 +134,7 @@ enum class request {
   common
 };
 struct bubble {};
-using reply = nested::result<receipt>;
+using reply = nested::reaction<receipt>;
 
 constexpr reply on_event(idle&, request const& e, context<nested>& c)
 {
@@ -164,7 +164,7 @@ constexpr bool propagation()
   if (!c.path.is<idle>() || c.entries != 2) return false;
   auto r = nested::dispatch(c, request::common);
   if (r.source != 3 || r.observed != 3 || !c.path.is<running>()) return false;
-  // No common handler: the last value survives propagation past the root.
+  // No common handler: the last output survives propagation past the root.
   if (nested::dispatch(c, bubble{}).source != 4 || c.exits != 1) return false;
   nested::stop(c);
   return true;
@@ -178,7 +178,7 @@ struct hidden_common {};
 struct hidden_parent {};
 struct partial {};
 
-constexpr flat::result<int> on_event(idle&, mixed const&, context<flat>&)
+constexpr flat::reaction<int> on_event(idle&, mixed const&, context<flat>&)
 {
   return {{}, 1};
 }
@@ -186,17 +186,19 @@ constexpr flat::next_state_type on_event(running&, mixed const&, context<flat>&)
 {
   return {};
 }
-constexpr flat::result<int> on_event(idle&, mismatch const&, context<flat>&)
+constexpr flat::reaction<int> on_event(idle&, mismatch const&, context<flat>&)
 {
   return {{}, 1};
 }
-constexpr flat::result<long> on_event(running&, mismatch const&, context<flat>&)
+constexpr flat::reaction<long> on_event(running&,
+                                        mismatch const&,
+                                        context<flat>&)
 {
   return {{}, 2};
 }
-constexpr flat::result<int> on_event(auto&,
-                                     hidden_common const&,
-                                     context<flat>&)
+constexpr flat::reaction<int> on_event(auto&,
+                                       hidden_common const&,
+                                       context<flat>&)
 {
   return {{}, 1};
 }
@@ -204,19 +206,21 @@ constexpr idle on_event(hidden_common const&, context<flat>&)
 {
   return {};
 }
-constexpr nested::result<int> on_event(auto&,
-                                       hidden_parent const&,
-                                       context<nested>&)
+constexpr nested::reaction<int> on_event(auto&,
+                                         hidden_parent const&,
+                                         context<nested>&)
 {
   return {{}, 1};
 }
-constexpr nested::result<bool> on_event(root&,
-                                        hidden_parent const&,
-                                        context<nested>&)
+constexpr nested::reaction<bool> on_event(root&,
+                                          hidden_parent const&,
+                                          context<nested>&)
 {
   return {{}, true};
 }
-constexpr nested::result<int> on_event(idle&, partial const&, context<nested>&)
+constexpr nested::reaction<int> on_event(idle&,
+                                         partial const&,
+                                         context<nested>&)
 {
   return {{}, 1};
 }

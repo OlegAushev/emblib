@@ -93,13 +93,13 @@ public:
   using state_type = storage<machine, Layout, state_list>;
 
   // All handlers for one event and context either return transitions alone
-  // or return result<T> with the same T. dispatch applies the transition
-  // and returns the value of the last handler invoked.
-  template<typename T>
-    requires std::is_object_v<T> && std::is_move_constructible_v<T>
-  struct result {
+  // or return reaction<Output> with the same Output. dispatch applies the
+  // transition and returns the output of the last handler invoked.
+  template<typename Output>
+    requires std::is_object_v<Output> && std::is_move_constructible_v<Output>
+  struct reaction {
     next_state_type transition;
-    T value;
+    Output output;
   };
 
   template<listed_in<nodes> State, typename... Args>
@@ -180,11 +180,11 @@ private:
   }
 
   // A leaf, a transition tag and next_state_type all use the same table
-  // signature. A typed handler must return this machine's exact result<T>.
+  // signature. Handlers with output return this machine's reaction<Output>.
   template<typename R>
   struct handler_traits {
     using type = next_state_type;
-    using value_type = void;
+    using output_type = void;
     static constexpr bool valid = std::convertible_to<R, type>;
 
     static constexpr auto const& transition(type const& r)
@@ -193,10 +193,10 @@ private:
     }
   };
 
-  template<typename T>
-  struct handler_traits<result<T>> {
-    using type = result<T>;
-    using value_type = T;
+  template<typename Output>
+  struct handler_traits<reaction<Output>> {
+    using type = reaction<Output>;
+    using output_type = Output;
     static constexpr bool valid = true;
 
     static constexpr auto const& transition(type const& r)
@@ -254,23 +254,24 @@ private:
   template<typename Context, typename Event>
   using signature = typename handler_t<first, Context, Event>::traits;
 
-  template<typename T, typename Context, typename Event, typename... State>
+  template<typename Output, typename Context, typename Event, typename... State>
   static consteval bool valid_handler()
   {
     if constexpr (!has_handler<Context, Event, State...>)
       return true;
     else {
       using traits = typename handler<Context, Event, State...>::traits;
-      return traits::valid && std::same_as<T, typename traits::value_type>;
+      return traits::valid
+          && std::same_as<Output, typename traits::output_type>;
     }
   }
 
   template<typename Context, typename Event, typename... States>
   static consteval bool valid_results(typelist<States...>)
   {
-    using T = typename signature<Context, Event>::value_type;
-    return valid_handler<T, Context, Event>()
-        && (valid_handler<T, Context, Event, States>() && ...);
+    using Output = typename signature<Context, Event>::output_type;
+    return valid_handler<Output, Context, Event>()
+        && (valid_handler<Output, Context, Event, States>() && ...);
   }
 
   template<typename Context>
@@ -334,21 +335,21 @@ public:
           && (!std::is_void_v<handler_t<Leaves, Context, Event>> && ...)
           && (valid_results<Context, Event>(nodes{}))
   static constexpr auto dispatch(Context& ctx, Event const& event) ->
-      typename signature<Context, Event>::value_type
+      typename signature<Context, Event>::output_type
   {
     auto& path = state_of(ctx);
     execution_guard guard(path.executing_);
     if (!path.active()) EMB_PANIC("fsm: dispatch while inactive");
-    using T = typename signature<Context, Event>::value_type;
+    using Output = typename signature<Context, Event>::output_type;
     static constexpr std::array handlers{
         &handler_t<Leaves, Context, Event>::invoke...};
     auto const handle = handlers[path.leaf_.index() - 1];
-    if constexpr (std::is_void_v<T>)
+    if constexpr (std::is_void_v<Output>)
       apply(ctx, path, handle(path, event, ctx));
     else {
       auto r = handle(path, event, ctx);
       apply(ctx, path, std::move(r.transition));
-      return T(std::move(r.value));
+      return Output(std::move(r.output));
     }
   }
 };

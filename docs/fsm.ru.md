@@ -25,27 +25,27 @@ struct run { int ticks; };
 struct tick {};
 
 using machine = emb::fsm::finite_state_machine<emb::typelist<idle, running>>;
-using result = machine::next_state_type;
+using next = machine::next_state_type;
 
 struct context {
   machine::state_type execution;
-  bool output = false;
+  bool enabled = false;
 };
 
 constexpr auto& state_of(context& c) { return c.execution; }
 constexpr auto const& state_of(context const& c) { return c.execution; }
 
-constexpr void on_entry(running&, context& c) { c.output = true; }
-constexpr void on_exit(running&, context& c) { c.output = false; }
+constexpr void on_entry(running&, context& c) { c.enabled = true; }
+constexpr void on_exit(running&, context& c) { c.enabled = false; }
 
-constexpr result on_event(run const& e, context&)
+constexpr next on_event(run const& e, context&)
 {
   if (e.ticks <= 0) return {};
   return machine::transition_to<running>(e.ticks);
 }
 
-constexpr result on_event(idle&, tick const&, context&) { return {}; }
-constexpr result on_event(running& s, tick const&, context&)
+constexpr next on_event(idle&, tick const&, context&) { return {}; }
+constexpr next on_event(running& s, tick const&, context&)
 {
   if (--s.remaining == 0) return idle{};
   return {};
@@ -56,9 +56,9 @@ static_assert([] {
   machine::start(c, idle{});
   machine::dispatch(c, run{2});
   machine::dispatch(c, tick{});
-  if (!c.output || state_of(c).get<running>().remaining != 1) return false;
+  if (!c.enabled || state_of(c).get<running>().remaining != 1) return false;
   machine::dispatch(c, tick{});
-  if (c.output || !state_of(c).is<idle>()) return false;
+  if (c.enabled || !state_of(c).is<idle>()) return false;
   machine::stop(c);
   return !state_of(c).active();
 }());
@@ -106,7 +106,7 @@ using tree = emb::fsm::composite<root, emb::fsm::initial<idle>, running>;
 using machine = emb::fsm::hierarchical_state_machine<tree>;
 
 // После определения context:
-constexpr void on_entry(root&, context& c) { c.output = false; }
+constexpr void on_entry(root&, context& c) { c.enabled = false; }
 ```
 
 У каждого составного узла ровно один начальный ребёнок `initial<...>`.
@@ -137,27 +137,29 @@ constexpr void on_entry(root&, context& c) { c.output = false; }
 либо объект листа в `std::variant`. Временный объект целевого листа может
 быть создан уже в обработчике. Его перемещение в хранилище происходит позже.
 
-Чтобы передать значение вызывающему коду, верните `machine::result<T>`.
-Это агрегат с полями `machine::next_state_type transition` и `T value`.
-`dispatch` выполняет переход, включая действия выхода и входа, и возвращает
-`value` по значению. Если перехода нет, значение всё равно возвращается.
+Чтобы передать выходное значение вызывающему коду, верните из обработчика
+`machine::reaction<Output>`. Это агрегат с полями
+`machine::next_state_type transition` и `Output output`. `dispatch` возвращает
+`output` по значению, в том числе при отсутствии перехода. Если обработчик
+запросил переход, `dispatch` сначала выполняет его вместе с действиями выхода
+и входа.
 
-Например, при отмене работы насоса обработчик сохраняет число оставшихся
-тактов в результате. Вызывающий код получает это число после перехода в `idle`:
+Например, при отмене работы насоса обработчик записывает в `output` число
+оставшихся тактов. Вызывающий код получает его после перехода в `idle`:
 
 ```cpp
 namespace pump {
 
 struct cancel {};
 
-constexpr machine::result<int> on_event(idle&, cancel const&, context&)
+constexpr machine::reaction<int> on_event(idle&, cancel const&, context&)
 {
   return {{}, 0};
 }
 
-constexpr machine::result<int> on_event(running& s, cancel const&, context&)
+constexpr machine::reaction<int> on_event(running& s, cancel const&, context&)
 {
-  return {idle{}, s.remaining};
+  return {.transition = idle{}, .output = s.remaining};
 }
 
 static_assert([] {
@@ -166,7 +168,7 @@ static_assert([] {
   machine::dispatch(c, run{3});
   machine::dispatch(c, tick{});
   auto remaining = machine::dispatch(c, cancel{});
-  if (remaining != 2 || c.output || !state_of(c).is<idle>()) return false;
+  if (remaining != 2 || c.enabled || !state_of(c).is<idle>()) return false;
   if (machine::dispatch(c, cancel{}) != 0) return false;
   machine::stop(c);
   return true;
@@ -175,22 +177,22 @@ static_assert([] {
 } // namespace pump
 ```
 
-Тип результата выводится отдельно для каждой машины, типа контекста и типа
-события. Если одна перегрузка возвращает `machine::result<T>`, все найденные
-перегрузки должны возвращать `machine::result<T>` с тем же `T`. Проверяются
-также составные состояния и общий обработчик, даже если их перекрывают
-обработчики листьев. При смешении двух вариантов или разных `T` вызов
-`dispatch` не проходит проверку ограничений.
+Тип результата `dispatch` выводится отдельно для каждой машины, типа контекста
+и типа события. Если одна перегрузка возвращает `machine::reaction<Output>`,
+все найденные перегрузки должны возвращать `machine::reaction<Output>` с тем же
+типом `Output`. Проверяются также составные состояния и общий обработчик, даже
+если их перекрывают обработчики листьев. При смешении двух вариантов или
+разных типов `Output` вызов `dispatch` не проходит проверку ограничений.
 
-`T` должен быть объектным типом, допускающим конструирование перемещением.
-Конструктор по умолчанию, копирование и присваивание не требуются. Если `value`
+`Output` должен быть объектным типом, допускающим конструирование перемещением.
+Конструктор по умолчанию, копирование и присваивание не требуются. Если `output`
 содержит ссылки или указатели на покидаемые состояния, при переходе они
 теряют силу.
 
-В HFSM `return {machine::propagate(), value};` передаёт событие выше.
-Если найден следующий обработчик, его результат целиком заменяет предыдущий.
-Если выше обработчиков нет, `dispatch` возвращает `value` последнего вызванного
-обработчика без перехода.
+В HFSM `return {machine::propagate(), output};` передаёт событие выше.
+Если найден следующий обработчик, его реакция целиком заменяет предыдущую.
+Если выше обработчиков нет, `dispatch` возвращает `output` последнего
+вызванного обработчика без перехода.
 
 ## Порядок перехода и доступ к состояниям
 

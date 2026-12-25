@@ -47,8 +47,8 @@ struct tree_layout : hierarchy<Tree> {
 // by default. Setting its static constexpr bool has_entry_action or
 // has_exit_action to false requires the corresponding overload to be absent.
 // A missing on_event(state, event, ctx) or propagate() passes the event to the
-// parent, then to on_event(event, ctx). If all handlers for the event return
-// result<T>, dispatch returns the last handler's value after the transition.
+// parent, then to on_event(event, ctx). For handlers returning reaction<Output>,
+// dispatch returns the last handler's output after the transition.
 // A transition keeps the common ancestors alive. All exit actions see the old
 // path, all entry actions see the new one.
 template<typename Tree>
