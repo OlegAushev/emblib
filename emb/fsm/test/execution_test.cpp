@@ -22,7 +22,10 @@ struct tick {
   constexpr tick() = default;
   tick(tick const&) = delete;
 };
-struct root {};
+struct root {
+  static constexpr bool has_entry_action = false;
+  static constexpr bool has_exit_action = false;
+};
 struct leaf {
   static constexpr int id = 1;
   int visits = 0;
@@ -97,8 +100,6 @@ struct context {
     if (target && calls == trigger) target->invoke(inner);
   }
 
-  friend constexpr void on_entry(root&, context&) {}
-  friend constexpr void on_exit(root&, context&) {}
   friend constexpr void on_entry(leaf&, context& c)
   {
     c.callback();
@@ -230,8 +231,6 @@ struct relay {
   }
 };
 
-constexpr void on_entry(root&, relay&) {}
-constexpr void on_exit(root&, relay&) {}
 constexpr void on_entry(leaf&, relay&) {}
 constexpr void on_exit(leaf&, relay&) {}
 

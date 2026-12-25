@@ -17,10 +17,30 @@ concept context_for = requires(Context& ctx, Context const& c) {
   { state_of(c) } -> std::same_as<Storage const&>;
 };
 
+// Each flag defaults to true. An explicit flag must be a constant bool.
+template<typename State, bool Enabled>
+concept entry_action_is =
+    (Enabled && !requires { State::has_entry_action; })
+    || (std::same_as<decltype(State::has_entry_action), bool const>
+        && std::bool_constant<State::has_entry_action>::value == Enabled);
+
+template<typename State, bool Enabled>
+concept exit_action_is =
+    (Enabled && !requires { State::has_exit_action; })
+    || (std::same_as<decltype(State::has_exit_action), bool const>
+        && std::bool_constant<State::has_exit_action>::value == Enabled);
+
+// Disabling an action must not silently discard a callable overload.
 template<typename Context, typename State>
 concept state_actions = requires(State& s, Context& ctx) {
-  { on_entry(s, ctx) } -> std::same_as<void>;
-  { on_exit(s, ctx) } -> std::same_as<void>;
+  requires(entry_action_is<State, true>
+           && std::same_as<decltype(on_entry(s, ctx)), void>)
+              || (entry_action_is<State, false>
+                  && !requires { on_entry(s, ctx); });
+  requires(exit_action_is<State, true>
+           && std::same_as<decltype(on_exit(s, ctx)), void>)
+              || (exit_action_is<State, false>
+                  && !requires { on_exit(s, ctx); });
 };
 
 template<typename Context, typename... States>
@@ -128,7 +148,8 @@ private:
   {
     // Every exit action can still inspect the entire old path.
     walk<Leaf, false>(to, [&]<typename S> {
-      on_exit(path.template get<S>(), ctx);
+      if constexpr (exit_action_is<S, true>)
+        on_exit(path.template get<S>(), ctx);
     });
     walk<Leaf, false>(to, [&]<typename S> {
       path.template slot<S>().template emplace<0>();
@@ -155,7 +176,8 @@ private:
         path.template slot<S>().template emplace<S>();
     });
     walk<Leaf, true>(from, [&]<typename S> {
-      on_entry(path.template get<S>(), ctx);
+      if constexpr (entry_action_is<S, true>)
+        on_entry(path.template get<S>(), ctx);
     });
   }
 

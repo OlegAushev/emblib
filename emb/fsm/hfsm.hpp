@@ -43,7 +43,9 @@ struct tree_layout : hierarchy<Tree> {
 } // namespace detail
 
 // start(ctx) follows the initial children. start(ctx, leaf) selects an
-// explicit leaf. Each node defines on_entry(state, ctx) and on_exit(state, ctx).
+// explicit leaf. Each node requires on_entry(state, ctx) and on_exit(state, ctx)
+// by default. Setting its static constexpr bool has_entry_action or
+// has_exit_action to false requires the corresponding overload to be absent.
 // A missing on_event(state, event, ctx) or propagate() passes the event to the
 // parent, then to on_event(event, ctx). A transition keeps the common ancestors
 // alive. All exit actions see the old path, all entry actions see the new one.

@@ -12,7 +12,11 @@
 
 namespace pump {
 
-struct idle { static constexpr int id = 0; };
+struct idle {
+  static constexpr int id = 0;
+  static constexpr bool has_entry_action = false;
+  static constexpr bool has_exit_action = false;
+};
 struct running {
   static constexpr int id = 1;
   int remaining;
@@ -31,8 +35,6 @@ struct context {
 constexpr auto& state_of(context& c) { return c.execution; }
 constexpr auto const& state_of(context const& c) { return c.execution; }
 
-constexpr void on_entry(idle&, context&) {}
-constexpr void on_exit(idle&, context&) {}
 constexpr void on_entry(running&, context& c) { c.output = true; }
 constexpr void on_exit(running&, context& c) { c.output = false; }
 
@@ -72,8 +74,17 @@ static_assert([] {
 машина находит через ADL. Объявите их в пространстве имён контекста или
 другого аргумента, до первого использования машины. При раздельной компиляции
 включайте одинаковый набор объявлений во все единицы трансляции, где
-инстанцируются операции. У каждого состояния обязательны `on_entry` и
-`on_exit` с результатом `void`.
+инстанцируются операции.
+
+По умолчанию каждому состоянию нужны `on_entry` и `on_exit` с результатом
+`void`. В типе состояния можно объявить два независимых признака типа
+`static constexpr bool`: `has_entry_action` для входа и `has_exit_action`
+для выхода. Если признак не указан, его значение равно `true`.
+
+При `false` машина пропускает действие. Если для этого состояния и контекста
+есть подходящая перегрузка, в том числе шаблонная, компилятор выдаст ошибку.
+При вызове `start`, `dispatch` или `stop` проверяются все листовые и составные
+состояния. Отключение действий не меняет порядок создания и разрушения объектов.
 
 Каждый лист задаёт уникальный `static constexpr id` общего целочисленного
 типа или типа перечисления. Лист должен допускать конструирование перемещением.
@@ -81,20 +92,21 @@ static_assert([] {
 
 ## Иерархия
 
-В примере можно заменить определение `machine` и добавить действия корня
-перед первым запуском:
+В примере можно заменить определение `machine` и добавить корень с действием
+только при входе:
 
 ```cpp
 #include <emb/fsm/hfsm.hpp>
 
 // В namespace pump, после определения idle и running:
-struct root { int starts = 0; };
+struct root {
+  static constexpr bool has_exit_action = false;
+};
 using tree = emb::fsm::composite<root, emb::fsm::initial<idle>, running>;
 using machine = emb::fsm::hierarchical_state_machine<tree>;
 
 // После определения context:
-constexpr void on_entry(root&, context&) {}
-constexpr void on_exit(root&, context&) {}
+constexpr void on_entry(root&, context& c) { c.output = false; }
 ```
 
 У каждого составного узла ровно один начальный ребёнок `initial<...>`.

@@ -29,6 +29,8 @@ struct closed {
 };
 struct destroyed {
   static constexpr auto id = position::destroyed;
+  static constexpr bool has_entry_action = false;
+  static constexpr bool has_exit_action = false;
 };
 
 using fsm =
@@ -72,8 +74,6 @@ constexpr void on_exit(closed&, context& c)
 {
   ++c.closed_exits;
 }
-constexpr void on_entry(destroyed&, context&) {}
-constexpr void on_exit(destroyed&, context&) {}
 
 constexpr result on_event(opened& s, open const&, context&)
 {

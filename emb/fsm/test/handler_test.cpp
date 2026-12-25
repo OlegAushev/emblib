@@ -97,11 +97,32 @@ namespace actions {
 struct idle {
   static constexpr int id = 0;
 };
-using fsm = finite_state_machine<emb::typelist<idle>>;
+struct entry_only : idle {
+  static constexpr bool has_entry_action = true;
+  static constexpr bool has_exit_action = false;
+};
+struct exit_only : idle {
+  static constexpr bool has_entry_action = false;
+};
+struct wrong_flag : idle {
+  static constexpr int has_exit_action = 0;
+};
+struct mutable_flag : idle {
+  static inline bool has_entry_action = true;
+};
+struct wrong_result : idle {};
 
-template<bool ConstAccess, bool Entry, bool Exit>
+constexpr int on_entry(wrong_result&, auto&)
+{
+  return 0;
+}
+
+template<typename State>
+using fsm = finite_state_machine<emb::typelist<State>>;
+
+template<typename State, bool Entry, bool Exit, bool ConstAccess = true>
 struct owner {
-  fsm::state_type path;
+  typename fsm<State>::state_type path;
   friend constexpr auto& state_of(owner& c)
   {
     return c.path;
@@ -111,23 +132,34 @@ struct owner {
   {
     return c.path;
   }
-  friend constexpr void on_entry(idle&, owner&)
+  friend constexpr void on_entry(State&, owner&)
     requires Entry
   {
   }
-  friend constexpr void on_exit(idle&, owner&)
+  friend constexpr void on_exit(State&, owner&)
     requires Exit
   {
   }
 };
 
-template<typename C>
-concept startable = requires(C& ctx) { fsm::start(ctx, idle{}); };
+template<typename State, bool Entry, bool Exit, bool ConstAccess = true>
+concept startable = requires(owner<State, Entry, Exit, ConstAccess>& ctx) {
+  fsm<State>::start(ctx, State{});
+};
 
-static_assert(startable<owner<true, true, true>>);
-static_assert(!startable<owner<false, true, true>>);
-static_assert(!startable<owner<true, false, true>>);
-static_assert(!startable<owner<true, true, false>>);
+static_assert(startable<idle, true, true>);
+static_assert(!startable<idle, true, true, false>);
+static_assert(!startable<idle, false, true>);
+static_assert(!startable<idle, true, false>);
+static_assert(startable<entry_only, true, false>);
+static_assert(!startable<entry_only, false, false>);
+static_assert(!startable<entry_only, true, true>);
+static_assert(startable<exit_only, false, true>);
+static_assert(!startable<exit_only, false, false>);
+static_assert(!startable<exit_only, true, true>);
+static_assert(!startable<wrong_flag, true, false>);
+static_assert(!startable<mutable_flag, true, true>);
+static_assert(!startable<wrong_result, false, true>);
 
 } // namespace actions
 } // namespace

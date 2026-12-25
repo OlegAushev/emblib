@@ -423,6 +423,8 @@ using right = branch<'R'>;
 
 struct child {
   static constexpr int id = 0;
+  static constexpr bool has_entry_action = false;
+  static constexpr bool has_exit_action = true;
   log* trace = nullptr;
   constexpr ~child()
   {
@@ -466,7 +468,6 @@ constexpr void on_entry(left& s, ctx& c)
   s.trace = &c.trace;
   c.path.get<child>().trace = &c.trace;
 }
-constexpr void on_entry(child&, ctx&) {}
 constexpr void on_exit(child&, ctx& c)
 {
   c.trace.add('a');
