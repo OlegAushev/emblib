@@ -54,6 +54,13 @@ struct tree_layout : hierarchy<Tree> {
 template<typename Tree>
 using hierarchical_state_machine = detail::machine<detail::tree_layout<Tree>>;
 
+// Functional updates follow the same path and propagation rules as events.
+// update(node, input) receives const references. The common update(input)
+// follows the root. Construction and destruction require no entry or exit actions.
+template<typename Tree>
+using functional_hierarchical_state_machine =
+    detail::machine<detail::tree_layout<Tree>, detail::functional_policy>;
+
 } // namespace emb::fsm
 
 #endif

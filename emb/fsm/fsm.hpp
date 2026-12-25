@@ -38,6 +38,13 @@ struct flat_layout<typelist<States...>> {
 template<typename StateList>
 using finite_state_machine = detail::machine<detail::flat_layout<StateList>>;
 
+// Pass state_type directly to start, update and stop. update(state, input)
+// calls update(leaf, input) or update(input) with const references. There are
+// no entry or exit actions.
+template<typename StateList>
+using functional_state_machine =
+    detail::machine<detail::flat_layout<StateList>, detail::functional_policy>;
+
 } // namespace emb::fsm
 
 #endif

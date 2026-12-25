@@ -58,13 +58,13 @@ consteval bool check_state_ids()
   return true;
 }
 
-template<typename Machine, typename Layout, typename Leaves>
+template<typename Machine, typename Layout, typename Leaves, bool ReadOnly>
 class storage;
 
 // Only the machine can replace nodes. The extra alternative in each slot
 // represents an inactive level and is never passed to a visitor.
-template<typename Machine, typename Layout, typename... Leaves>
-class storage<Machine, Layout, typelist<Leaves...>> {
+template<typename Machine, typename Layout, bool ReadOnly, typename... Leaves>
+class storage<Machine, Layout, typelist<Leaves...>, ReadOnly> {
   static_assert(check_state_ids<Leaves...>(),
                 "State::id values must be unique");
   static_assert((std::is_move_constructible_v<Leaves> && ...),
@@ -75,6 +75,16 @@ class storage<Machine, Layout, typelist<Leaves...>> {
   [[no_unique_address]] typename Layout::levels levels_;
   std::variant<std::monostate, Leaves...> leaf_;
   mutable bool executing_ = false;
+
+  // Functional states can only be replaced by applying a reaction. Keep the
+  // machine's private slots writable while exposing const nodes to callers.
+  constexpr auto& view(this auto& self)
+  {
+    if constexpr (ReadOnly)
+      return std::as_const(self);
+    else
+      return self;
+  }
 
   template<typename S>
   constexpr auto& slot(this auto& self)
@@ -128,7 +138,7 @@ public:
   template<listed_in<nodes> S>
   [[nodiscard]] constexpr auto* get_if(this auto& self) noexcept
   {
-    return std::get_if<S>(&self.template slot<S>());
+    return std::get_if<S>(&self.view().template slot<S>());
   }
 
   template<listed_in<nodes> S>
@@ -157,7 +167,7 @@ public:
             return std::invoke(std::forward<Visitor>(visitor), s);
           }
         },
-        self.leaf_);
+        self.view().leaf_);
   }
 
   // Visit each active state from root to leaf under a single inspection guard.
