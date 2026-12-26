@@ -4,9 +4,7 @@
 
 #include <emb/fsm/detail/inspection.hpp>
 
-#include <array>
 #include <functional>
-#include <optional>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -39,8 +37,6 @@ class storage;
 template<typename Machine, typename Layout, typename... Leaves>
 class storage<Machine, Layout, typelist<Leaves...>>
     : public inspection<Layout> {
-  static_assert(check_state_ids<Leaves...>(),
-                "State::id values must be unique");
   static_assert((std::is_move_constructible_v<Leaves> && ...),
                 "every leaf must be move-constructible");
   friend Machine;
@@ -60,7 +56,6 @@ class storage<Machine, Layout, typelist<Leaves...>>
   }
 public:
   using machine_type = Machine;
-  using state_id_type = std::remove_cv_t<decltype(first::id)>;
 
   constexpr storage() = default;
   storage(storage const&) = delete;
@@ -71,19 +66,6 @@ public:
   [[nodiscard]] constexpr bool active() const noexcept
   {
     return leaf_.index() != 0 && !leaf_.valueless_by_exception();
-  }
-
-  [[nodiscard]] constexpr state_id_type id() const
-  {
-    EMB_PRE(active());
-    static constexpr std::array ids{Leaves::id...};
-    return ids[leaf_.index() - 1];
-  }
-
-  [[nodiscard]] constexpr std::optional<state_id_type> try_id() const
-  {
-    if (!active()) return std::nullopt;
-    return id();
   }
 
   template<listed_in<nodes> S>

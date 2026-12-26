@@ -130,7 +130,6 @@ using machine = emb::fsm::finite_state_machine<emb::typelist<parked, rolling>>;
 using next = machine::next_state_type;
 
 struct parked {
-  static constexpr int id = 0;
   using gear_control = driver_control;
   using speed_control = idle_control;
   using limit_control = limiter_control;
@@ -138,7 +137,6 @@ struct parked {
 };
 
 struct rolling {
-  static constexpr int id = 1;
   using gear_control = driver_control;
   using speed_control = driver_control;
   using limit_control = limiter_control;

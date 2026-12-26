@@ -14,13 +14,10 @@ class functional_storage;
 template<typename Machine, typename Layout, typename... Leaves>
 class functional_storage<Machine, Layout, typelist<Leaves...>>
     : public inspection<Layout> {
-  static_assert(check_state_ids<Leaves...>(),
-                "State::id values must be unique");
   static_assert((std::is_move_constructible_v<Leaves> && ...),
                 "every leaf must be move-constructible");
   friend Machine;
   using nodes = typename Layout::states;
-  using first = typelist_element_t<0, typelist<Leaves...>>;
   std::variant<Leaves...> leaf_;
 
   template<typename S, typename... Args>
@@ -37,13 +34,6 @@ class functional_storage<Machine, Layout, typelist<Leaves...>>
   }
 public:
   using machine_type = Machine;
-  using state_id_type = std::remove_cv_t<decltype(first::id)>;
-
-  [[nodiscard]] constexpr state_id_type id() const
-  {
-    static constexpr std::array ids{Leaves::id...};
-    return ids[index()];
-  }
 
   template<listed_in<nodes> S>
   [[nodiscard]] constexpr bool is() const noexcept

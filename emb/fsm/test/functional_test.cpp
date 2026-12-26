@@ -10,11 +10,8 @@
 namespace {
 using namespace emb::fsm;
 
-struct idle {
-  static constexpr int id = 0;
-};
+struct idle {};
 struct running {
-  static constexpr int id = 1;
   int remaining;
   constexpr explicit running(int n) : remaining(n) {}
 };
@@ -88,14 +85,13 @@ constexpr bool countdown()
   auto last = flat::evaluate(std::move(next), sample{});
   if (last.output != 0 || !last.state.is<idle>()) return false;
   s = std::move(last.state);
-  if (s.id() != idle::id || s.get_if<running>()) return false;
+  if (!s.is<idle>() || s.get_if<running>()) return false;
   s = snapshot;
-  if (s.id() != running::id || s.get<running>().remaining != 2) return false;
-  auto const id = s.visit([]<typename S>(S& leaf) {
+  if (!s.is<running>() || s.get<running>().remaining != 2) return false;
+  return s.visit([]<typename S>(S&) {
     static_assert(std::is_const_v<S>);
-    return leaf.id;
+    return std::same_as<S, running const>;
   });
-  return id == running::id;
 }
 static_assert(countdown());
 
@@ -139,7 +135,7 @@ constexpr bool propagation()
   if (!initial.is<idle>() || initial.get_if<active>()) return false;
   auto [s, started] = nested::evaluate(initial, request::start);
   if (started.value != 2 || !s.is<active>() || !s.is<root>()) return false;
-  if (!s.is_any_of<idle, running>() || s.id() != running::id) return false;
+  if (!s.is_any_of<idle, running>() || !s.is<running>()) return false;
   static_assert(std::same_as<decltype(s.get<active>()), active const&>);
   auto const depth = s.fold_active(0, []<typename S>(int n, S&) {
     static_assert(std::is_const_v<S>);
@@ -282,7 +278,6 @@ static_assert([] {
 
 // Evaluation needs neither copying nor assignment, even on a self-transition.
 struct token {
-  static constexpr int id = 2;
   int const value;
   constexpr explicit token(int n) : value(n) {}
   constexpr explicit token(token&&) = default;

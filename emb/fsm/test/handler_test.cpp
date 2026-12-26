@@ -24,7 +24,6 @@ struct channel {
   using control = typename S::control;
 };
 struct leaf {
-  static constexpr int id = 0;
   using control = source;
 };
 struct root {};
@@ -122,9 +121,7 @@ static_assert(!command::deliverable<channel, int>);
 
 namespace actions {
 
-struct idle {
-  static constexpr int id = 0;
-};
+struct idle {};
 struct entry_only : idle {
   static constexpr bool has_entry_action = true;
   static constexpr bool has_exit_action = false;

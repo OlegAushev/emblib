@@ -154,19 +154,15 @@ constexpr bool transitions()
   context c;
   auto& path = state_of(c);
   if (path.active()
-      || path.try_id()
       || path.get_if<closed>()
       || path.is_any_of<opened, closed>())
     return false;
   fsm::start(c, closed{});
-  if (!path.is<closed>()
-      || path.id() != position::closed
-      || c.closed_entries != 1)
-    return false;
+  if (!path.is<closed>() || c.closed_entries != 1) return false;
   fsm::process(c, tick{});
   fsm::process(c, open{});
   if (!path.is_any_of<opened, destroyed>()
-      || path.try_id() != position::open
+      || !path.is<opened>()
       || c.closed_exits != 1
       || c.open_entries != 1)
     return false;
@@ -186,7 +182,7 @@ constexpr bool transitions()
   fsm::process(c, tick{}); // The read-only state handler wins.
   if (c.ticks != 2 || c.open_exits != 2 || !path.is<destroyed>()) return false;
   fsm::stop(c);
-  return !path.active() && !path.try_id() && !path.get_if<destroyed>();
+  return !path.active() && !path.get_if<destroyed>();
 }
 
 constexpr bool self_transition()

@@ -27,7 +27,6 @@ struct root {
   static constexpr bool has_exit_action = false;
 };
 struct leaf {
-  static constexpr int id = 1;
   int visits = 0;
 };
 
@@ -91,11 +90,8 @@ struct context {
   constexpr void callback()
   {
     // A nested visit must leave the enclosing operation guarded.
-    auto const id = path.visit([](leaf& s) {
-      ++s.visits;
-      return s.id;
-    });
-    if (path.template is<leaf>() && id == path.id()) ++calls;
+    path.visit([](leaf& s) { ++s.visits; });
+    if (path.template is<leaf>()) ++calls;
     // Only attempt one nested call. Without a guard it would finish normally.
     if (target && calls == trigger) target->invoke(inner);
   }

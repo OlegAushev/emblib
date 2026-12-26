@@ -22,9 +22,8 @@
 и не выделяет память в куче. У двух моделей разные типы хранилища даже при
 одинаковом списке состояний или иерархии.
 
-В обеих моделях каждый лист задаёт уникальный `static constexpr id` общего
-целочисленного типа или типа перечисления. Лист должен допускать конструирование
-перемещением.
+В обеих моделях машина различает состояния по типам. Каждый лист должен
+допускать конструирование перемещением.
 
 ## Функциональная модель
 
@@ -43,11 +42,8 @@
 
 namespace timer {
 
-struct idle {
-  static constexpr int id = 0;
-};
+struct idle {};
 struct running {
-  static constexpr int id = 1;
   unsigned remaining;
 };
 struct arm { unsigned duration; };
@@ -99,7 +95,7 @@ static_assert([] {
 имён входного типа. В примере `react(arm const&)` работает для обоих листьев.
 
 `initial<idle>()` и `initial<running>(5u)` создают сразу активный лист.
-У функциональной машины нет `start`, `stop`, `active` и `try_id`.
+У функциональной машины нет `start`, `stop` и `active`.
 `state_of`, `enter`, `leave` и признаки действий не используются.
 Самопереход `running{remaining}` задаёт новое значение листа. Пустой переход
 при `elapsed == 0` и `reset == false` сохраняет его значение.
@@ -187,12 +183,10 @@ using machine = emb::fsm::functional_hierarchical_state_machine<tree>;
 namespace pump {
 
 struct idle {
-  static constexpr int id = 0;
   static constexpr bool has_entry_action = false;
   static constexpr bool has_exit_action = false;
 };
 struct running {
-  static constexpr int id = 1;
   int remaining;
 };
 struct run { int ticks; };
@@ -340,7 +334,6 @@ constexpr void enter(root&, context& c) { c.enabled = false; }
 
 | Запрос к `state_of(c)` или `state` | Результат |
 | --- | --- |
-| `id()` | Идентификатор листа |
 | `is<S>()`, `is_any_of<S, T, ...>()` | Принадлежность пути, включая составные состояния; для `is_any_of` нужны хотя бы два разных типа без повторов |
 | `get<S>()`, `get_if<S>()` | Ссылка или указатель на объект состояния |
 | `visit(visitor)` | Вызов для текущего листа; тип результата должен совпадать для всех листьев |
@@ -384,13 +377,32 @@ auto depth = state_of(c).fold_active(0, [](int n, auto const&) {
 
 Для плоской машины `depth` равен `1`, для иерархии `pump` выше — `2`.
 
+### Идентификатор для телеметрии
+
+Если протокол задаёт коды состояний, их можно объявить в самих листьях
+и получить код активного листа через `visit`:
+
+```cpp
+enum class code { idle = 10, running = 20 };
+struct idle { static constexpr auto id = code::idle; };
+struct running { static constexpr auto id = code::running; };
+
+constexpr code telemetry_code(auto const& state)
+{
+  return state.visit([](auto const& s) { return s.id; });
+}
+```
+
+`id` — поле приложения. Библиотека не требует его наличия и не проверяет
+уникальность кодов. Для контекстной машины вызывайте `telemetry_code`
+только при `state.active()`.
+
 ### Жизненный цикл контекстной машины
 
-У контекстного хранилища есть дополнительные запросы: `active()` проверяет
-наличие активного листа, `try_id()` возвращает его идентификатор в `std::optional`.
-До `start` и после `stop` проверки возвращают `false`, `try_id()` —
-`std::nullopt`, `get_if` — `nullptr`. Для `id()` нужен активный лист, для
-`get<S>()` — активный `S` (`EMB_PRE`). Хранилище нельзя копировать,
+У контекстного хранилища `active()` проверяет наличие активного листа.
+До `start` и после `stop` запросы `active()`, `is` и `is_any_of` возвращают
+`false`, а `get_if` — `nullptr`. Для `get<S>()` нужен активный `S` (`EMB_PRE`).
+Хранилище нельзя копировать,
 перемещать или напрямую переключать на другое состояние. Для вызова действий
 выхода владелец должен вызвать `stop(c)` до разрушения контекста.
 

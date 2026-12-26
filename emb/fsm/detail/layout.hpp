@@ -4,7 +4,6 @@
 
 #include <emb/meta/typelist.hpp>
 
-#include <array>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -32,32 +31,6 @@ struct flat_layout<typelist<States...>> {
   template<typename>
   using parent = void;
 };
-
-template<typename S>
-concept state_with_id = requires {
-  requires std::integral<std::remove_cv_t<decltype(S::id)>>
-               || std::is_enum_v<std::remove_cv_t<decltype(S::id)>>;
-  typename std::integral_constant<decltype(S::id), S::id>;
-};
-
-template<typename First, typename... Rest>
-consteval bool check_state_ids()
-{
-  static_assert(
-      state_with_id<First> && (state_with_id<Rest> && ...),
-      "every leaf must declare a static integral or enum constant id");
-  using id_type = std::remove_cv_t<decltype(First::id)>;
-  static_assert(
-      (std::same_as<id_type, std::remove_cv_t<decltype(Rest::id)>> && ...),
-      "all State::id values must have the same type");
-  constexpr std::array ids{First::id, Rest::id...};
-  for (auto i = 0uz; i < ids.size(); ++i) {
-    for (auto j = i + 1; j < ids.size(); ++j) {
-      if (ids[i] == ids[j]) return false;
-    }
-  }
-  return true;
-}
 
 // Transition requests depend only on the layout. Both machines resolve a
 // composite target to its initial leaf before constructing the request.

@@ -80,17 +80,16 @@ struct running : actions<'R', 'r'> {
 
 struct starting : actions<'S', 's'> {};
 
-template<int Id, char Enter, char Exit>
+template<char Enter, char Exit>
 struct leaf : actions<Enter, Exit> {
-  static constexpr int id = Id;
   using source = command_source;
 };
 
-struct idle : leaf<0, 'I', 'i'> {};
-struct warm : leaf<1, 'W', 'w'> {};
-struct ready : leaf<2, 'D', 'd'> {};
+struct idle : leaf<'I', 'i'> {};
+struct warm : leaf<'W', 'w'> {};
+struct ready : leaf<'D', 'd'> {};
 
-struct active : leaf<3, 'A', 'a'> {
+struct active : leaf<'A', 'a'> {
   int const power;
   constexpr explicit active(int p) : power(p) {}
   explicit active(active&&) = default;
@@ -243,9 +242,9 @@ constexpr bool paths()
   {
     machine m{l};
     fsm::start(m);
-    if (l.read() != "PI" || m.path.id() != 0) return false;
+    if (l.read() != "PI" || !m.path.is<idle>()) return false;
     command::deliver<channel>(m);
-    if (l.read() != "iRSW" || m.path.id() != 1) return false;
+    if (l.read() != "iRSW") return false;
     if (!m.path.is<root>()
         || !m.path.is<running>()
         || !m.path.is_any_of<starting, idle>()
@@ -375,16 +374,16 @@ constexpr bool fold_path()
       || m.path.get<running>().count != 1)
     return false;
 
-  // The root has no id. A false result must still reach the leaf.
+  // The root has no command source. A false result must still reach the leaf.
   int calls = 0;
   auto const& states = m.path;
-  bool all_have_id = states.fold_active(true, [&]<typename S>(bool all, S& s) {
+  bool all_have_source = states.fold_active(true, [&]<typename S>(bool all, S&) {
     static_assert(std::is_const_v<S>);
     ++calls;
-    return all && requires { s.id; };
+    return all && requires { typename S::source; };
   });
   fsm::stop(m);
-  return !all_have_id && calls == 4;
+  return !all_have_source && calls == 4;
 }
 
 static_assert(fold_path());
@@ -421,7 +420,6 @@ using left = branch<'L'>;
 using right = branch<'R'>;
 
 struct child {
-  static constexpr int id = 0;
   static constexpr bool has_entry_action = false;
   static constexpr bool has_exit_action = true;
   log* trace = nullptr;
@@ -431,7 +429,6 @@ struct child {
   }
 };
 struct other {
-  static constexpr int id = 1;
   log* trace;
   constexpr explicit other(log& l) : trace(&l) {}
   constexpr other(other&& o) : trace(std::exchange(o.trace, nullptr)) {}
@@ -459,7 +456,7 @@ struct ctx {
 
 constexpr void enter(top&, ctx& c)
 {
-  if (c.path.id() == 0 && c.path.is<left>() && c.path.get_if<child>())
+  if (c.path.is<left>() && c.path.get_if<child>())
     c.trace.add('T');
 }
 constexpr void enter(left& s, ctx& c)
@@ -473,13 +470,13 @@ constexpr void leave(child&, ctx& c)
 }
 constexpr void leave(left&, ctx& c)
 {
-  if (c.path.get<child>().trace == &c.trace && c.path.id() == 0)
+  if (c.path.is<child>() && c.path.get<child>().trace == &c.trace)
     c.trace.add('b');
 }
 constexpr void enter(right& s, ctx& c)
 {
   s.trace = &c.trace;
-  if (c.path.id() == 1
+  if (c.path.is<other>()
       && !c.path.is<left>()
       && c.path.get<other>().trace == s.trace)
     c.trace.add('c');
@@ -498,7 +495,7 @@ constexpr void leave(right&, ctx& c)
 }
 constexpr void leave(top&, ctx& c)
 {
-  if (c.path.id() == 1 && c.path.is<right>() && c.path.is<other>())
+  if (c.path.is<right>() && c.path.is<other>())
     c.trace.add('g');
 }
 constexpr auto react(advance const&, ctx& c)

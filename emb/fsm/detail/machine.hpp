@@ -5,6 +5,8 @@
 #include <emb/fsm/detail/handler_lookup.hpp>
 #include <emb/fsm/detail/storage.hpp>
 
+#include <array>
+
 namespace emb::fsm::detail {
 
 template<typename Context, typename Storage>
