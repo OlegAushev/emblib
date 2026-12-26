@@ -2,8 +2,7 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/layout.hpp>
-#include <emb/panic.hpp>
+#include <emb/fsm/detail/inspection.hpp>
 
 #include <array>
 #include <functional>
@@ -38,7 +37,8 @@ class storage;
 // Only the machine can replace nodes. The extra alternative in each slot
 // represents an inactive level and is never passed to a visitor.
 template<typename Machine, typename Layout, bool ReadOnly, typename... Leaves>
-class storage<Machine, Layout, typelist<Leaves...>, ReadOnly> {
+class storage<Machine, Layout, typelist<Leaves...>, ReadOnly>
+    : public inspection<Layout> {
   static_assert(check_state_ids<Leaves...>(),
                 "State::id values must be unique");
   static_assert((std::is_move_constructible_v<Leaves> && ...),
@@ -102,25 +102,10 @@ public:
     return std::holds_alternative<S>(slot<S>());
   }
 
-  template<listed_in<nodes>... S>
-    requires(sizeof...(S) >= 2) && duplicate_free_typelist<typelist<S...>>
-  [[nodiscard]] constexpr bool is_any_of() const noexcept
-  {
-    return (is<S>() || ...);
-  }
-
   template<listed_in<nodes> S>
   [[nodiscard]] constexpr auto* get_if(this auto& self) noexcept
   {
     return std::get_if<S>(&self.view().template slot<S>());
-  }
-
-  template<listed_in<nodes> S>
-  [[nodiscard]] constexpr auto& get(this auto& self)
-  {
-    auto* s = self.template get_if<S>();
-    EMB_PRE(s != nullptr);
-    return *s;
   }
 
   template<typename Visitor>
@@ -142,29 +127,6 @@ public:
           }
         },
         self.view().leaf_);
-  }
-
-  // Visit each active state from root to leaf under a single inspection guard.
-  // Invoke the same visitor as an lvalue at every level.
-  template<typename Visitor>
-  constexpr void for_each_active(this auto& self, Visitor&& visitor)
-  {
-    self.visit([&](this auto const& walk, auto& state) -> void {
-      using S = std::remove_cvref_t<decltype(state)>;
-      using parent = typename Layout::template parent<S>;
-      if constexpr (!std::same_as<parent, void>)
-        walk(self.template get<parent>());
-      std::invoke(visitor, state);
-    });
-  }
-
-  // Fold the active path from root to leaf, keeping the accumulator type T.
-  template<typename T, typename F>
-  [[nodiscard]] constexpr T fold_active(this auto& self, T init, F&& f)
-  {
-    self.for_each_active(
-        [&](auto& state) { init = std::invoke(f, std::move(init), state); });
-    return init;
   }
 };
 
