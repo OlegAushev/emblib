@@ -8,7 +8,7 @@ namespace {
 
 using namespace emb::fsm;
 enum class operation {
-  dispatch,
+  process,
   start,
   stop,
   visit,
@@ -58,8 +58,8 @@ struct context {
       return n + 1;
     };
     switch (op) {
-    case operation::dispatch:
-      M::dispatch(*this, tick{});
+    case operation::process:
+      M::process(*this, tick{});
       break;
     case operation::start:
       M::start(*this, leaf{});
@@ -100,15 +100,15 @@ struct context {
     if (target && calls == trigger) target->invoke(inner);
   }
 
-  friend constexpr void on_entry(leaf&, context& c)
+  friend constexpr void enter(leaf&, context& c)
   {
     c.callback();
   }
-  friend constexpr void on_exit(leaf&, context& c)
+  friend constexpr void leave(leaf&, context& c)
   {
     c.callback();
   }
-  friend constexpr auto on_event(leaf&, tick const&, context& c)
+  friend constexpr auto react(leaf&, tick const&, context& c)
   {
     c.callback();
     return M::template transition_to<leaf>();
@@ -132,7 +132,7 @@ constexpr bool run()
 template<typename M,
          bool Active,
          operation Outer,
-         operation Inner = operation::dispatch,
+         operation Inner = operation::process,
          int Trigger = 0>
 concept allowed = requires {
   typename std::bool_constant<run<M, Active, Outer, Inner, Trigger>()>;
@@ -143,7 +143,7 @@ consteval bool guarded()
 {
   using enum operation;
   constexpr bool active = Outer != start;
-  return !allowed<M, active, Outer, dispatch, Trigger>
+  return !allowed<M, active, Outer, process, Trigger>
       && !allowed<M, active, Outer, start, Trigger>
       && !allowed<M, active, Outer, stop, Trigger>
       && allowed<M, active, Outer, visit, Trigger>
@@ -158,7 +158,7 @@ template<typename M>
 constexpr bool execution()
 {
   using enum operation;
-  static_assert(!allowed<M, false, dispatch>
+  static_assert(!allowed<M, false, process>
                 && !allowed<M, false, stop>
                 && !allowed<M, false, visit>
                 && !allowed<M, false, const_visit>
@@ -167,9 +167,9 @@ constexpr bool execution()
                 && !allowed<M, false, fold_active>
                 && !allowed<M, false, const_fold_active>);
   static_assert(!allowed<M, true, start>);
-  static_assert(guarded<M, dispatch>()
-                && guarded<M, dispatch, 2>()
-                && guarded<M, dispatch, 3>());
+  static_assert(guarded<M, process>()
+                && guarded<M, process, 2>()
+                && guarded<M, process, 3>());
   static_assert(guarded<M, start>() && guarded<M, stop>());
   static_assert(guarded<M, visit>() && guarded<M, const_visit>());
   static_assert(guarded<M, for_each_active>()
@@ -189,7 +189,7 @@ constexpr bool execution()
   b.invoke(start);
   auto& visits = a.path.visit(&leaf::visits);
   static_assert(std::is_same_v<decltype(visits), int&>);
-  if (visits != 1) return false; // Updated from on_entry.
+  if (visits != 1) return false; // Incremented by enter.
   a.path.visit([](auto& s) {
     static_assert(std::is_same_v<decltype(s), leaf&>);
     ++s.visits;
@@ -202,7 +202,7 @@ constexpr bool execution()
   if (&observed != &visits || observed != 2) return false;
   a.target = &b;
   a.trigger = 2;
-  a.invoke(dispatch);
+  a.invoke(process);
   if (a.calls != 4 || b.calls != 4) return false;
   a.invoke(stop);
   a.invoke(start);
@@ -215,7 +215,7 @@ static_assert(execution<flat>());
 static_assert(execution<nested>());
 
 // A second, unrelated context uses the same machine and a different set of
-// handlers. The leaf and root must receive the very same event object.
+// handlers. The leaf and root must receive the very same input object.
 struct relay {
   nested::state_type current;
   context<nested> receiver;
@@ -231,37 +231,37 @@ struct relay {
   }
 };
 
-constexpr void on_entry(leaf&, relay&) {}
-constexpr void on_exit(leaf&, relay&) {}
+constexpr void enter(leaf&, relay&) {}
+constexpr void leave(leaf&, relay&) {}
 
-constexpr propagate_t on_event(leaf&, tick const& e, relay& r)
+constexpr propagate_t react(leaf&, tick const& input, relay& r)
 {
-  r.seen = &e;
+  r.seen = &input;
   return {};
 }
-void on_event(leaf&, tick&, relay&) = delete;
-void on_event(leaf&, tick&&, relay&) = delete;
+void react(leaf&, tick&, relay&) = delete;
+void react(leaf&, tick&&, relay&) = delete;
 
-constexpr no_transition_t on_event(root&, tick const& e, relay& r)
+constexpr no_transition_t react(root&, tick const& input, relay& r)
 {
-  if (r.seen != &e) return {};
+  if (r.seen != &input) return {};
   if (!state_of(r.receiver).active()) nested::start(r.receiver);
-  nested::dispatch(r.receiver, e);
+  nested::process(r.receiver, input);
   r.seen = nullptr;
   return {};
 }
 
-constexpr bool forward_event()
+constexpr bool forward_input()
 {
   relay r;
   nested::start(r);
-  tick event;
-  nested::dispatch(r, event);
-  nested::dispatch(r, tick{});
+  tick input;
+  nested::process(r, input);
+  nested::process(r, tick{});
   nested::stop(r.receiver);
   nested::stop(r);
   return r.receiver.calls == 8 && !r.seen;
 }
-static_assert(forward_event());
+static_assert(forward_input());
 
 } // namespace

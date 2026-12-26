@@ -4,14 +4,24 @@
 
 | Модель | Плоская машина | Иерархическая машина | Шаг |
 | --- | --- | --- | --- |
-| Контекстная | `finite_state_machine<StateList>` | `hierarchical_state_machine<Hierarchy>` | `machine::dispatch(ctx, event)` |
-| Функциональная | `functional_state_machine<StateList>` | `functional_hierarchical_state_machine<Hierarchy>` | `machine::update(state, input)` |
+| Контекстная | `finite_state_machine<StateList>` | `hierarchical_state_machine<Hierarchy>` | `machine::process(ctx, input)` |
+| Функциональная | `functional_state_machine<StateList>` | `functional_hierarchical_state_machine<Hierarchy>` | `machine::process(state, input)` |
 
-Машина предоставляет статические операции. Каждый экземпляр хранит активные
-состояния в своём объекте `machine::state_type`. Машина не выделяет память
-в куче. Даже при одинаковом списке состояний или иерархии у двух моделей
-разные типы хранилища: выполнить `update` на хранилище контекстной машины
-нельзя.
+В обеих моделях `start` запускает машину, `process` обрабатывает входные данные
+(`input`), а `stop` останавливает машину. Входом может быть отдельное событие,
+команда или снимок сигналов за один такт. За один вызов `process` машина
+передаёт обработчикам один объект по `Input const&`.
+
+Обработчик `react` вычисляет реакцию (`reaction`). Машина выполняет запрошенный
+переход (`transition`) и возвращает выходное значение (`output`), если оно есть.
+Если обработчики возвращают только переход, результат `process` — `void`.
+
+Операции машины статические. Каждый экземпляр хранит активные состояния в своём
+объекте `machine::state_type`. Машина не выделяет память в куче. Даже при
+одинаковом списке состояний или иерархии у двух моделей разные типы хранилища.
+При запуске плоской машины начальный лист указывают явно. В HFSM вызов
+`start(ctx)` или `start(state)` выбирает начальный лист по иерархии, если
+его можно сконструировать без аргументов.
 
 В обеих моделях каждый лист задаёт уникальный `static constexpr id` общего
 целочисленного типа или типа перечисления. Лист должен допускать конструирование
@@ -19,13 +29,14 @@
 
 ## Функциональная модель
 
-Свободная функция `update(State const&, Input const&)` вычисляет реакцию
-по текущему состоянию и входным данным. `machine::update(state, input)`
-применяет переход к хранилищу на месте и возвращает выходное значение.
-Входом может быть отдельная команда или снимок сигналов за один такт.
+В `machine::process(state, input)` первый аргумент — ссылка на хранилище
+`machine::state_type`. Свободная функция `react(State const&, Input const&)`
+получает текущее состояние и входные данные только для чтения. Состояние
+в хранилище заменяет сама машина при выполнении перехода.
 
-Например, команда `arm` задаёт длительность таймера, а на каждом такте
-`tick` машина возвращает оставшееся время:
+Например, команда `arm` задаёт длительность таймера. На каждом такте машина
+получает снимок `sample` с прошедшим временем и уровнем сигнала сброса.
+В ответ она возвращает оставшееся время:
 
 ```cpp
 #include <emb/fsm/fsm.hpp>
@@ -40,37 +51,41 @@ struct running {
   unsigned remaining;
 };
 struct arm { unsigned duration; };
-struct tick { unsigned elapsed; };
+struct sample {
+  unsigned elapsed;
+  bool reset;
+};
 
 using machine = emb::fsm::functional_state_machine<emb::typelist<idle, running>>;
 using reaction = machine::reaction<unsigned>;
 
-constexpr machine::reaction<void> update(arm const& in)
+constexpr machine::reaction<void> react(arm const& input)
 {
-  if (in.duration == 0) return idle{};
-  return running{in.duration};
+  if (input.duration == 0) return idle{};
+  return running{input.duration};
 }
 
-constexpr reaction update(idle const&, tick const&)
+constexpr reaction react(idle const&, sample const&)
 {
   return {{}, 0};
 }
 
-constexpr reaction update(running const& s, tick const& in)
+constexpr reaction react(running const& s, sample const& input)
 {
-  if (in.elapsed >= s.remaining) return {idle{}, 0};
-  if (in.elapsed == 0) return {{}, s.remaining};
-  auto const remaining = s.remaining - in.elapsed;
+  if (input.reset || input.elapsed >= s.remaining) return {idle{}, 0};
+  if (input.elapsed == 0) return {{}, s.remaining};
+  auto const remaining = s.remaining - input.elapsed;
   return {running{remaining}, remaining};
 }
 
 static_assert([] {
   machine::state_type state;
   machine::start<idle>(state);
-  machine::update(state, arm{5});
-  if (machine::update(state, tick{2}) != 3) return false;
+  machine::process(state, arm{5});
+  if (machine::process(state, sample{2, false}) != 3) return false;
   if (state.get<running>().remaining != 3) return false;
-  if (machine::update(state, tick{3}) != 0 || !state.is<idle>()) return false;
+  if (machine::process(state, sample{1, true}) != 0) return false;
+  if (!state.is<idle>()) return false;
   machine::stop(state);
   return !state.active();
 }());
@@ -79,15 +94,15 @@ static_assert([] {
 ```
 
 Машина находит обработчики через ADL. Для каждого типа входа должен быть
-обработчик на каждом пути. В плоской машине при отсутствии `update(leaf, input)`
-вызывается общий обработчик `update(input)`. Объявляйте его в пространстве
-имён входного типа. В примере `update(arm const&)` работает для обоих листьев.
+обработчик на каждом пути. В плоской машине при отсутствии `react(leaf, input)`
+вызывается общий обработчик `react(Input const&)`. Объявляйте его в пространстве
+имён входного типа. В примере `react(arm const&)` работает для обоих листьев.
 
 `start(state, idle{})`, `start<running>(state, 5u)` и `stop(state)` работают
-напрямую с хранилищем. `state_of`, `on_entry`, `on_exit` и признаки действий
+напрямую с хранилищем. `state_of`, `enter`, `leave` и признаки действий
 не используются. Данные нового листа задаются при запуске или в переходе.
 Самопереход `running{remaining}` пересоздаёт лист. Пустой переход при
-`elapsed == 0` сохраняет существующий объект.
+`elapsed == 0` и `reset == false` сохраняет существующий объект.
 
 Для HFSM подключите `<emb/fsm/hfsm.hpp>` и замените объявление `machine`
 в примере:
@@ -99,8 +114,8 @@ using machine = emb::fsm::functional_hierarchical_state_machine<tree>;
 ```
 
 Теперь `machine::start(state)` выбирает начальный лист `idle`. Если у листа
-нет подходящего `update` или он вернул `machine::propagate()`, машина
-продолжает поиск у родителя и после корня проверяет `update(input)`.
+нет подходящего `react` или он вернул `machine::propagate()`, машина
+продолжает поиск у родителя и после корня проверяет `react(input)`.
 Составные состояния создаются без аргументов и сохраняют свои данные,
 пока остаются активными. Обработчики получают их по `const&`.
 
@@ -139,17 +154,17 @@ struct context {
 constexpr auto& state_of(context& c) { return c.execution; }
 constexpr auto const& state_of(context const& c) { return c.execution; }
 
-constexpr void on_entry(running&, context& c) { c.enabled = true; }
-constexpr void on_exit(running&, context& c) { c.enabled = false; }
+constexpr void enter(running&, context& c) { c.enabled = true; }
+constexpr void leave(running&, context& c) { c.enabled = false; }
 
-constexpr next on_event(run const& e, context&)
+constexpr next react(run const& input, context&)
 {
-  if (e.ticks <= 0) return {};
-  return machine::transition_to<running>(e.ticks);
+  if (input.ticks <= 0) return {};
+  return machine::transition_to<running>(input.ticks);
 }
 
-constexpr next on_event(idle&, tick const&, context&) { return {}; }
-constexpr next on_event(running& s, tick const&, context&)
+constexpr next react(idle&, tick const&, context&) { return {}; }
+constexpr next react(running& s, tick const&, context&)
 {
   if (--s.remaining == 0) return idle{};
   return {};
@@ -158,10 +173,10 @@ constexpr next on_event(running& s, tick const&, context&)
 static_assert([] {
   context c;
   machine::start(c, idle{});
-  machine::dispatch(c, run{2});
-  machine::dispatch(c, tick{});
+  machine::process(c, run{2});
+  machine::process(c, tick{});
   if (!c.enabled || state_of(c).get<running>().remaining != 1) return false;
-  machine::dispatch(c, tick{});
+  machine::process(c, tick{});
   if (c.enabled || !state_of(c).is<idle>()) return false;
   machine::stop(c);
   return !state_of(c).active();
@@ -170,9 +185,17 @@ static_assert([] {
 } // namespace pump
 ```
 
-В `start`, `dispatch` и `stop` контекст передаётся первым. В обработчиках
-`on_entry`, `on_exit` и `on_event` он всегда последний. Общий обработчик
-`on_event` получает только событие и контекст.
+В `start`, `process` и `stop` контекст передаётся первым. В обработчиках
+`enter`, `react` и `leave` он всегда последний. Обработчик состояния
+`react(State&, Input const&, Context&)` может изменять состояние и контекст.
+Общий обработчик `react(Input const&, Context&)` получает входные данные
+и контекст. В примере он обрабатывает команду `run`, а для события `tick`
+у каждого листа есть своя перегрузка.
+
+Если обе модели используют одно пространство имён, учитывайте, что
+`react(input, ctx)` и `react(state, input)` принимают по два аргумента.
+Указывайте типы параметров или ограничивайте шаблоны, чтобы ADL не выбрал
+слишком общую перегрузку для другой модели.
 
 Обе перегрузки `state_of` возвращают ссылку на одно хранилище. Все функции
 машина находит через ADL. Объявите их в пространстве имён контекста или
@@ -180,14 +203,15 @@ static_assert([] {
 включайте одинаковый набор объявлений во все единицы трансляции, где
 инстанцируются операции.
 
-По умолчанию каждому состоянию нужны `on_entry` и `on_exit` с результатом
-`void`. В типе состояния можно объявить два независимых признака типа
-`static constexpr bool`: `has_entry_action` для входа и `has_exit_action`
-для выхода. Если признак не указан, его значение равно `true`.
+По умолчанию каждому состоянию нужны действие входа (*entry action*)
+`void enter(State&, Context&)` и действие выхода (*exit action*)
+`void leave(State&, Context&)`. В типе состояния можно объявить два независимых
+признака типа `static constexpr bool`: `has_entry_action` для входа и
+`has_exit_action` для выхода. Если признак не указан, его значение равно `true`.
 
 При `false` машина пропускает действие. Если для этого состояния и контекста
 есть подходящая перегрузка, в том числе шаблонная, компилятор выдаст ошибку.
-При вызове `start`, `dispatch` или `stop` проверяются все листовые и составные
+При вызове `start`, `process` или `stop` проверяются все листовые и составные
 состояния. Отключение действий не меняет порядок создания и разрушения объектов.
 
 `machine::start<running>(c, 2)` конструирует начальный лист сразу в хранилище.
@@ -208,7 +232,7 @@ using tree = emb::fsm::composite<root, emb::fsm::initial<idle>, running>;
 using machine = emb::fsm::hierarchical_state_machine<tree>;
 
 // После определения context:
-constexpr void on_entry(root&, context& c) { c.enabled = false; }
+constexpr void enter(root&, context& c) { c.enabled = false; }
 ```
 
 У каждого составного узла ровно один начальный ребёнок `initial<...>`.
@@ -217,16 +241,15 @@ constexpr void on_entry(root&, context& c) { c.enabled = false; }
 аргументы листу. Составные состояния конструируются без аргументов и могут
 быть неперемещаемыми.
 
-`dispatch(c, event)` передаёт одно событие по `Event const&`. Для каждого
-листа при компиляции выбирается ближайший обработчик. При отсутствии
-`on_event(s, event, c)` поиск продолжается у родителя, после корня — у
-`on_event(event, c)`. В плоской машине после листа сразу проверяется общий
-обработчик. Событие должно иметь обработчик на каждом пути.
+Для `process(c, input)` компилятор выбирает ближайший обработчик для каждого
+листа. При отсутствии `react(s, input, c)` поиск продолжается у родителя,
+после корня — у `react(input, c)`. В плоской машине после листа сразу
+проверяется общий обработчик. Каждый путь должен иметь обработчик для
+данного типа входа.
 
-## Результат `dispatch` и `update`
+## Реакция обработчика и результат `process`
 
-Если обработчики возвращают только переход, `dispatch` и `update` возвращают
-`void`. В обеих моделях `machine::reaction<void>` — синоним
+В обеих моделях `machine::reaction<void>` — синоним
 `machine::next_state_type`. В этом случае каждый результат должен неявно
 преобразовываться в `machine::next_state_type`:
 
@@ -239,6 +262,9 @@ constexpr void on_entry(root&, context& c) { c.enabled = false; }
 `machine::next_state_type` хранит `no_transition_t`, для HFSM также `propagate_t`,
 либо объект листа в `std::variant`. Временный объект целевого листа может
 быть создан уже в обработчике. Его перемещение в хранилище происходит позже.
+В HFSM тот же тип доступен как `emb::fsm::next_state_t<Tree>`. Его можно
+использовать в объявлениях обработчиков до полного определения состояний
+и контекста.
 
 Чтобы передать выходное значение вызывающему коду, верните из обработчика
 `machine::reaction<Output>`, где `Output` отличен от `void`. Это агрегат
@@ -255,12 +281,12 @@ namespace pump {
 
 struct cancel {};
 
-constexpr machine::reaction<int> on_event(idle&, cancel const&, context&)
+constexpr machine::reaction<int> react(idle&, cancel const&, context&)
 {
   return {{}, 0};
 }
 
-constexpr machine::reaction<int> on_event(running& s, cancel const&, context&)
+constexpr machine::reaction<int> react(running& s, cancel const&, context&)
 {
   return {.transition = idle{}, .output = s.remaining};
 }
@@ -268,11 +294,11 @@ constexpr machine::reaction<int> on_event(running& s, cancel const&, context&)
 static_assert([] {
   context c;
   machine::start(c, idle{});
-  machine::dispatch(c, run{3});
-  machine::dispatch(c, tick{});
-  auto remaining = machine::dispatch(c, cancel{});
+  machine::process(c, run{3});
+  machine::process(c, tick{});
+  auto remaining = machine::process(c, cancel{});
   if (remaining != 2 || c.enabled || !state_of(c).is<idle>()) return false;
-  if (machine::dispatch(c, cancel{}) != 0) return false;
+  if (machine::process(c, cancel{}) != 0) return false;
   machine::stop(c);
   return true;
 }());
@@ -280,9 +306,9 @@ static_assert([] {
 } // namespace pump
 ```
 
-Тип результата `dispatch` выводится отдельно для каждой машины, типа контекста
-и типа события. Для `update` достаточно машины и типа входа. Если хотя бы
-одна перегрузка возвращает реакцию с выходным значением, все найденные
+Тип результата `process` выводится отдельно для каждой машины и типа входа.
+В контекстной модели он также зависит от типа контекста. Если хотя бы одна
+перегрузка возвращает реакцию с выходным значением, все найденные
 перегрузки должны возвращать `machine::reaction<Output>` с тем же типом
 `Output`. Проверяются также составные состояния и общий обработчик, даже
 если их перекрывают обработчики листьев. При смешении двух вариантов или
@@ -305,12 +331,12 @@ static_assert([] {
 
 ## Порядок перехода и доступ к состояниям
 
-1. Обработчики вычисляют реакцию.
-2. В контекстной модели `on_exit` вызывается от листа вверх до общего предка,
+1. Обработчики `react` вычисляют реакцию.
+2. В контекстной модели `leave` вызывается от листа вверх до общего предка,
    исключая его. Все действия выхода видят полный старый путь.
 3. Покидаемые объекты разрушаются снизу вверх.
 4. Новые объекты создаются в хранилище сверху вниз.
-5. В контекстной модели `on_entry` вызывается сверху вниз. Все действия
+5. В контекстной модели `enter` вызывается сверху вниз. Все действия
    входа видят полный новый путь.
 
 Общие предки сохраняют свои данные и адреса. При самопереходе лист
@@ -367,19 +393,22 @@ auto depth = state_of(c).fold_active(0, [](int n, auto const&) {
 перемещать или напрямую переключать на другое состояние. Для вызова действий
 выхода владелец должен вызвать `stop(c)` до разрушения контекста.
 
-Повторный `start`, а также `dispatch`, `update`, `stop`, `visit`, `for_each_active`
+Повторный `start`, а также `process`, `stop`, `visit`, `for_each_active`
 и `fold_active` на неактивной машине вызывают `EMB_PANIC` и в Release.
 
 `visit`, `for_each_active` и `fold_active` можно вызывать из обработчиков
 и вкладывать друг в друга. Защита от повторного входа действует на протяжении
-всего шага и каждого обхода. Вложенный вызов `start`, `stop`, `dispatch` или
-`update` с тем же хранилищем вызывает `EMB_PANIC`, даже если посетитель
+всего шага и каждого обхода. Вложенный вызов `start`, `process` или `stop`
+с тем же хранилищем вызывает `EMB_PANIC`, даже если посетитель
 захватил изменяемую ссылку на него. Другими экземплярами машины можно управлять
 независимо. Доступ из нескольких потоков или прерываний требует внешней
 синхронизации.
 
 `emb::fsm::command::read<Channel>(c)` выбирает источник по текущему листу.
-`deliver<Channel>(c)` сначала читает команду, затем передаёт событие в
-машину. `deliver_all<Channels>(c)` повторяет выбор перед каждым каналом
+`deliver<Channel>(c)` сначала читает команду, затем вызывает
+`machine::process(c, event)` для события, которое она содержит.
+`emb::fsm::command::processor_of<Context, Channel>` проверяет, что машина
+может обработать каждое возможное событие канала.
+`deliver_all<Channels>(c)` повторяет выбор перед каждым каналом
 в порядке списка, поэтому учитывает переходы от предыдущих команд. Обе функции
-доставки игнорируют возвращаемые значения `dispatch`.
+доставки игнорируют возвращаемые значения `process`.

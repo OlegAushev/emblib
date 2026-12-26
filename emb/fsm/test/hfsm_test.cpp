@@ -24,7 +24,7 @@ using tree =
               composite<running,
                         active,
                         initial<composite<starting, ready, initial<warm>>>>>;
-using result = event_result_t<tree>;
+using result = next_state_t<tree>;
 
 struct run {};
 struct restart {};
@@ -111,94 +111,94 @@ struct machine {
 };
 
 template<typename S>
-constexpr void on_entry(S&, machine& m)
+constexpr void enter(S&, machine& m)
 {
   m.trace.add(S::entry);
 }
 
 template<typename S>
-constexpr void on_exit(S&, machine& m)
+constexpr void leave(S&, machine& m)
 {
   m.trace.add(S::exit);
 }
 
-constexpr result on_event(root&, run const&, machine const&)
+constexpr result react(root&, run const&, machine const&)
 {
   return fsm::transition_to<running>();
 }
 
-constexpr result on_event(root&, restart const&, machine const&)
+constexpr result react(root&, restart const&, machine const&)
 {
   return fsm::transition_to<root>();
 }
 
-constexpr no_transition_t on_event(running& s, run const&, machine&)
+constexpr no_transition_t react(running& s, run const&, machine&)
 {
   ++s.count;
   return {};
 }
 
-constexpr no_transition_t on_event(running&, partial const&, machine&)
+constexpr no_transition_t react(running&, partial const&, machine&)
 {
   return {};
 }
 
-constexpr result on_event(active&, restart const&, machine const&)
+constexpr result react(active&, restart const&, machine const&)
 {
   return fsm::transition_to<running>();
 }
 
-constexpr result on_event(idle&, advance const&, machine&)
+constexpr result react(idle&, advance const&, machine&)
 {
   return ready{};
 }
 
-constexpr result on_event(warm&, advance const&, machine&)
+constexpr result react(warm&, advance const&, machine&)
 {
   return ready{};
 }
 
-constexpr result on_event(ready&, advance const&, machine&)
+constexpr result react(ready&, advance const&, machine&)
 {
   return fsm::transition_to<active>(42);
 }
 
-constexpr result on_event(active& s, run const&, machine&)
+constexpr result react(active& s, run const&, machine&)
 {
   return fsm::transition_to<active>(s.power + 1);
 }
 
-constexpr result on_event(warm&, cancel const& e, machine& m)
+constexpr result react(warm&, cancel const& e, machine& m)
 {
   m.trace.add('1');
   return e.enabled ? fsm::propagate() : fsm::no_transition();
 }
 
-constexpr result on_event(running&, cancel const&, machine& m)
+constexpr result react(running&, cancel const&, machine& m)
 {
   m.trace.add('2');
   return propagate_t{};
 }
 
-constexpr result on_event(root&, cancel const&, machine& m)
+constexpr result react(root&, cancel const&, machine& m)
 {
   m.trace.add('3');
   return fsm::propagate();
 }
 
-constexpr propagate_t on_event(root&, bubble const&, machine& m)
+constexpr propagate_t react(root&, bubble const&, machine& m)
 {
   m.trace.add('B');
   return {};
 }
 
-constexpr result on_event(cancel const&, machine& m)
+constexpr result react(cancel const&, machine& m)
 {
   m.trace.add('4');
   return idle{};
 }
 
-constexpr result on_event(advance const&, machine const&)
+constexpr result react(advance const&, machine const&)
 {
   return {};
 }
@@ -222,13 +222,13 @@ static_assert(command::deliverable<channel, machine>);
 template<typename... S>
 concept query = requires(machine const& m) { m.path.is_any_of<S...>(); };
 
-template<typename E>
-concept dispatchable =
-    requires(machine& m, E const& e) { fsm::dispatch(m, e); };
+template<typename Input>
+concept processable =
+    requires(machine& m, Input const& input) { fsm::process(m, input); };
 
 static_assert(query<idle, starting, root>);
 static_assert(!query<> && !query<running, running> && !query<warm, unknown>);
-static_assert(!dispatchable<unknown> && !dispatchable<partial>);
+static_assert(!processable<unknown> && !processable<partial>);
 
 template<typename State, typename... Args>
 concept can_request =
@@ -253,21 +253,21 @@ constexpr bool paths()
         || m.path.is_any_of<ready, active>())
       return false;
     auto* session = m.path.get_if<running>();
-    fsm::dispatch(m, run{}); // consumed by running
-    fsm::dispatch(m, advance{});
+    fsm::process(m, run{}); // consumed by running
+    fsm::process(m, advance{});
     if (l.read() != "wD" || !m.path.is<ready>()) return false;
-    fsm::dispatch(m, advance{});
+    fsm::process(m, advance{});
     if (l.read() != "dsA" || m.path.get<active>().power != 42) return false;
     command::deliver<channel>(m);
     if (l.read() != "aA" || m.path.get<active>().power != 43) return false;
-    fsm::dispatch(m, restart{}); // active targets its ancestor running
+    fsm::process(m, restart{}); // active targets its ancestor running
     if (session != m.path.get_if<running>() || session->count != 1)
       return false;
     if (l.read() != "aSW") return false;
-    fsm::dispatch(m, restart{}); // warm inherits the root's restart
+    fsm::process(m, restart{}); // warm inherits the root's restart
     if (l.read() != "wsrI") return false;
     if (m.path.get_if<running>()) return false;
-    fsm::dispatch(m, advance{});
+    fsm::process(m, advance{});
     if (m.path.get<running>().count != 0) return false;
     if (l.read() != "iRSD") return false;
     fsm::stop(m);
@@ -281,14 +281,13 @@ constexpr bool propagation()
   log l;
   machine m{l};
   fsm::start(m);
-  fsm::dispatch(m, run{});
+  fsm::process(m, run{});
   l.read();
-  fsm::dispatch(m, cancel{false});
+  fsm::process(m, cancel{false});
   if (l.read() != "1" || !m.path.is<warm>()) return false;
-  fsm::dispatch(m,
-                bubble{}); // propagate past the root without a common handler
+  fsm::process(m, bubble{}); // propagate past the root without a common handler
   if (l.read() != "B" || !m.path.is<warm>()) return false;
-  fsm::dispatch(m, cancel{true});
+  fsm::process(m, cancel{true});
   if (l.read() != "1234wsrI" || !m.path.is<idle>()) return false;
   fsm::stop(m);
   return true;
@@ -319,17 +318,17 @@ constexpr bool active_path()
   fsm::start(m);
   m.path.for_each_active(inspect);
   if (inspect.visited.read() != "PI") return false;
-  fsm::dispatch(m, run{});
+  fsm::process(m, run{});
   m.path.for_each_active(inspect);
   if (inspect.visited.read() != "PRSW" || m.path.get<running>().count != 1)
     return false;
-  fsm::dispatch(m, advance{});
+  fsm::process(m, advance{});
   std::as_const(m.path).for_each_active([&]<typename S>(S&) {
     static_assert(std::is_const_v<S>);
     inspect.visited.add(S::entry);
   });
   if (inspect.visited.read() != "PRSD") return false;
-  fsm::dispatch(m, advance{});
+  fsm::process(m, advance{});
   m.path.for_each_active(std::move(inspect)); // Still called as an lvalue.
   if (inspect.visited.read() != "PRA" || m.path.get<running>().count != 2)
     return false;
@@ -398,8 +397,8 @@ constexpr bool explicit_start()
   machine m{l};
   fsm::start(m, active{7});
   if (l.read() != "PRA" || m.path.get<active>().power != 7) return false;
-  fsm::dispatch(m, advance{});    // common handler, read-only context
-  fsm::dispatch(m, cancel{true}); // inherited handler, mutable context
+  fsm::process(m, advance{});    // common handler, read-only context
+  fsm::process(m, cancel{true}); // inherited handler, mutable context
   if (l.read() != "234arI" || !m.path.is<idle>()) return false;
   fsm::stop(m);
   return true;
@@ -458,26 +457,26 @@ struct ctx {
   }
 };
 
-constexpr void on_entry(top&, ctx& c)
+constexpr void enter(top&, ctx& c)
 {
   if (c.path.id() == 0 && c.path.is<left>() && c.path.get_if<child>())
     c.trace.add('T');
 }
-constexpr void on_entry(left& s, ctx& c)
+constexpr void enter(left& s, ctx& c)
 {
   s.trace = &c.trace;
   c.path.get<child>().trace = &c.trace;
 }
-constexpr void on_exit(child&, ctx& c)
+constexpr void leave(child&, ctx& c)
 {
   c.trace.add('a');
 }
-constexpr void on_exit(left&, ctx& c)
+constexpr void leave(left&, ctx& c)
 {
   if (c.path.get<child>().trace == &c.trace && c.path.id() == 0)
     c.trace.add('b');
 }
-constexpr void on_entry(right& s, ctx& c)
+constexpr void enter(right& s, ctx& c)
 {
   s.trace = &c.trace;
   if (c.path.id() == 1
@@ -485,24 +484,24 @@ constexpr void on_entry(right& s, ctx& c)
       && c.path.get<other>().trace == s.trace)
     c.trace.add('c');
 }
-constexpr void on_entry(other&, ctx& c)
+constexpr void enter(other&, ctx& c)
 {
   c.trace.add('d');
 }
-constexpr void on_exit(other&, ctx& c)
+constexpr void leave(other&, ctx& c)
 {
   c.trace.add('e');
 }
-constexpr void on_exit(right&, ctx& c)
+constexpr void leave(right&, ctx& c)
 {
   c.trace.add('f');
 }
-constexpr void on_exit(top&, ctx& c)
+constexpr void leave(top&, ctx& c)
 {
   if (c.path.id() == 1 && c.path.is<right>() && c.path.is<other>())
     c.trace.add('g');
 }
-constexpr auto on_event(advance const&, ctx& c)
+constexpr auto react(advance const&, ctx& c)
 {
   return model::transition_to<right>(c.trace);
 }
@@ -510,7 +509,7 @@ constexpr bool phases()
 {
   ctx c;
   model::start(c);
-  model::dispatch(c, advance{});
+  model::process(c, advance{});
   model::stop(c);
   return c.trace.read() == "TabDLcdefgER"
       && !c.path.active()

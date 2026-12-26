@@ -120,10 +120,10 @@ struct hierarchy<composite<State, Children...>>
 };
 
 template<typename List>
-struct event_result;
+struct next_state;
 
 template<typename... Leaves>
-struct event_result<typelist<Leaves...>> {
+struct next_state<typelist<Leaves...>> {
   using type = std::variant<no_transition_t, propagate_t, Leaves...>;
 };
 
@@ -143,10 +143,11 @@ template<typename Tree, typename State>
 using initial_leaf_t =
     typename detail::hierarchy<Tree>::template lookup<State>::initial_leaf;
 
-// Can be named in handler declarations before the states and context are
-// complete. Default construction consumes the event without a transition.
+// The hierarchical machine's next_state_type. Handler declarations can name
+// it before the states and context are complete. Default construction
+// consumes the input without a transition.
 template<typename Tree>
-using event_result_t = typename detail::event_result<leaf_states_t<Tree>>::type;
+using next_state_t = typename detail::next_state<leaf_states_t<Tree>>::type;
 
 } // namespace emb::fsm
 

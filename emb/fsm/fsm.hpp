@@ -29,17 +29,18 @@ struct flat_layout<typelist<States...>> {
 
 // Each context owns one machine::state_type object. Both overloads of
 // state_of(ctx) return it by reference. Pair start(ctx, leaf) with
-// stop(ctx). Each leaf requires on_entry(leaf, ctx) and on_exit(leaf, ctx)
-// by default. Setting its static constexpr bool has_entry_action or
-// has_exit_action to false requires the corresponding overload to be absent.
-// dispatch(ctx, event) prefers on_event(leaf, event, ctx) to on_event(event, ctx).
-// If all handlers for the event return reaction<Output>, dispatch returns the
+// stop(ctx). By default, each leaf requires an entry action enter(leaf, ctx)
+// and an exit action leave(leaf, ctx). Setting its static constexpr bool
+// has_entry_action or has_exit_action to false requires the corresponding
+// overload to be absent.
+// process(ctx, input) prefers react(leaf, input, ctx) to react(input, ctx).
+// If all handlers for the input return reaction<Output>, process returns the
 // output after the transition. For transition-only handlers it returns void.
 template<typename StateList>
 using finite_state_machine = detail::machine<detail::flat_layout<StateList>>;
 
-// Pass state_type directly to start, update and stop. update(state, input)
-// calls update(leaf, input) or update(input) with const references. There are
+// Pass state_type directly to start, process and stop. process(state, input)
+// calls react(leaf, input) or react(input) with const references. There are
 // no entry or exit actions.
 template<typename StateList>
 using functional_state_machine =

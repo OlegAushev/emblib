@@ -44,16 +44,16 @@ concept declares_command = requires { typename Channel::command; };
 //   static power_command value(power_channel, context const&); // a control
 //
 // The command is an event, or a std::variant of events of which the control
-// picks one, and delivery dispatches it to the machine. A command that is data
-// instead goes through read() and is never delivered.
+// picks one. Delivery passes the event to the machine's process(ctx, input).
+// A command that is data goes through read() and is never delivered.
 //
 // An alias template cannot be put into a typelist, so the channel is a struct
 // that carries one. It is the key rather than its command type: a control may
 // drive several channels, all through value(), and a function cannot be
 // overloaded by its return type alone; and a control serves a channel only by
 // naming it, never because a command type happens to match. The machine is
-// keyed by the event instead: two channels that carry one event reach two
-// controls and one handler, since the event is what the machine reacts to.
+// keyed by the event: two channels that carry the same event reach two
+// controls and one handler.
 //
 // Passed by value, so a channel is empty. Channels do not derive from one
 // another: a derived one would convert to its base.
@@ -101,25 +101,25 @@ using storage_t =
 template<typename Context>
 using machine_t = typename storage_t<Context>::machine_type;
 
-template<typename Context, typename Event>
-concept dispatches = requires(Context& ctx, Event const& event) {
-  machine_t<Context>::dispatch(ctx, event);
+template<typename Context, typename Input>
+concept processes = requires(Context& ctx, Input const& input) {
+  machine_t<Context>::process(ctx, input);
 };
 
 template<typename Context, typename Command>
-inline constexpr bool dispatches_command = dispatches<Context, Command>;
+inline constexpr bool processes_command = processes<Context, Command>;
 
 template<typename Context, typename... Events>
-inline constexpr bool dispatches_command<Context, std::variant<Events...>> =
-    (dispatches<Context, Events> && ...);
+inline constexpr bool processes_command<Context, std::variant<Events...>> =
+    (processes<Context, Events> && ...);
 
 } // namespace detail
 
-// The context dispatches every event the channel's command can hold.
+// The context's machine can process every event the channel's command can hold.
 template<typename Context, typename Channel>
-concept dispatcher_of =
+concept processor_of =
     some_channel<Channel>
-    && detail::dispatches_command<Context, typename Channel::command>;
+    && detail::processes_command<Context, typename Channel::command>;
 
 // The state names a control for the channel.
 template<typename Channel, typename State, typename Context>
@@ -157,19 +157,17 @@ concept readable = some_channel<Channel>
                        typename detail::machine_t<Context>::state_list,
                        Context>;
 
-// The channel is readable, and the context dispatches every event its command
-// can hold.
+// The channel is readable and the machine can process all its events.
 template<typename Channel, typename Context>
 concept deliverable =
-    readable<Channel, Context> && dispatcher_of<Context, Channel>;
+    readable<Channel, Context> && processor_of<Context, Channel>;
 
 // -------------------------------------------------------------------- reading
 
 // Returns the command the control named by the current state gives `Channel`.
 //
-// `deliver()` is this and a dispatch. A channel that carries data rather than
-// an event is read here and never delivered, and the caller decides what
-// becomes of the command.
+// A channel that carries data is read here and never delivered. The caller
+// decides what becomes of the command.
 template<typename Channel, typename Context>
   requires readable<Channel, Context>
 constexpr typename Channel::command read(Context const& ctx)
@@ -183,9 +181,8 @@ constexpr typename Channel::command read(Context const& ctx)
 
 // ------------------------------------------------------------------- delivery
 
-// Reads which control the current state names for the channel, and dispatches
-// that control's command to the machine: the event, or the one a std::variant
-// holds.
+// Reads the command from the current state's control and calls process with
+// the event or the active alternative of a std::variant. Ignores any output.
 template<typename Channel, typename Context>
   requires deliverable<Channel, Context>
 constexpr void deliver(Context& ctx)
@@ -193,14 +190,14 @@ constexpr void deliver(Context& ctx)
   using Machine = detail::machine_t<Context>;
   using Command = typename Channel::command;
   Command const cmd = command::read<Channel>(ctx);
-  // dispatched only after read() returns: inside its visit, a transition
-  // would replace the state the visitor still holds a reference to
+  // Call process only after read() returns: inside its visit, a transition
+  // would replace the state the visitor still holds a reference to.
   if constexpr (detail::is_variant<Command>) {
-    std::visit([&ctx](auto const& event) { Machine::dispatch(ctx, event); },
+    std::visit([&ctx](auto const& event) { Machine::process(ctx, event); },
                cmd);
   }
   else {
-    Machine::dispatch(ctx, cmd);
+    Machine::process(ctx, cmd);
   }
 }
 
@@ -228,8 +225,8 @@ constexpr void deliver_each(typelist<Channels...>, Context& ctx)
 //
 // Delivered on every call, not on change: a command is a request the control
 // holds, and a state that could not act on it yet relies on seeing it again. A
-// channel's events must therefore bear repeating; a one-shot event is
-// dispatched by whoever raises it, not carried by a channel.
+// channel's events must therefore bear repeating. Whoever raises a one-shot
+// event passes it directly to process.
 template<typename ChannelList, typename Context>
   requires duplicate_free_typelist<ChannelList>
         && (ChannelList::size > 0)

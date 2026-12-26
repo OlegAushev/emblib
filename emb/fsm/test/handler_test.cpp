@@ -41,50 +41,50 @@ struct context {
   }
 };
 
-constexpr void on_entry(auto&, auto&) {}
-constexpr void on_exit(auto&, auto&) {}
-constexpr void on_event(leaf&, bad_leaf const&, auto&) {}
-constexpr no_transition_t on_event(root&, bad_leaf const&, auto&)
+constexpr void enter(auto&, auto&) {}
+constexpr void leave(auto&, auto&) {}
+constexpr void react(leaf&, bad_leaf const&, auto&) {}
+constexpr no_transition_t react(root&, bad_leaf const&, auto&)
 {
   return {};
 }
-constexpr no_transition_t on_event(bad_leaf const&, auto&)
+constexpr no_transition_t react(bad_leaf const&, auto&)
 {
   return {};
 }
-constexpr propagate_t on_event(leaf&, bad_parent const&, auto&)
+constexpr propagate_t react(leaf&, bad_parent const&, auto&)
 {
   return {};
 }
-constexpr int on_event(root&, bad_parent const&, auto&)
+constexpr int react(root&, bad_parent const&, auto&)
 {
   return 0;
 }
-constexpr no_transition_t on_event(bad_parent const&, auto&)
+constexpr no_transition_t react(bad_parent const&, auto&)
 {
   return {};
 }
-constexpr propagate_t on_event(root&, bad_common const&, auto&)
+constexpr propagate_t react(root&, bad_common const&, auto&)
 {
   return {};
 }
-constexpr void on_event(bad_common const&, auto&) {}
-constexpr no_transition_t on_event(rvalue_only&&, auto&)
+constexpr void react(bad_common const&, auto&) {}
+constexpr no_transition_t react(rvalue_only&&, auto&)
 {
   return {};
 }
 
-template<typename Machine, typename Event>
-concept dispatchable = requires(context<Machine>& c, Event e) {
-  Machine::dispatch(c, std::move(e));
+template<typename Machine, typename Input>
+concept processable = requires(context<Machine>& c, Input input) {
+  Machine::process(c, std::move(input));
 };
 
-static_assert(!dispatchable<flat, rvalue_only>
-              && !dispatchable<nested, rvalue_only>);
-static_assert(!dispatchable<flat, bad_leaf> && !dispatchable<nested, bad_leaf>);
-static_assert(!dispatchable<flat, bad_common>
-              && !dispatchable<nested, bad_common>);
-static_assert(!dispatchable<nested, bad_parent>);
+static_assert(!processable<flat, rvalue_only>
+              && !processable<nested, rvalue_only>);
+static_assert(!processable<flat, bad_leaf> && !processable<nested, bad_leaf>);
+static_assert(!processable<flat, bad_common>
+              && !processable<nested, bad_common>);
+static_assert(!processable<nested, bad_parent>);
 static_assert(command::readable<channel, context<flat>>);
 static_assert(command::readable<channel, context<nested>>);
 static_assert(!command::deliverable<channel, context<flat>>);
@@ -112,7 +112,7 @@ struct mutable_flag : idle {
 };
 struct wrong_result : idle {};
 
-constexpr int on_entry(wrong_result&, auto&)
+constexpr int enter(wrong_result&, auto&)
 {
   return 0;
 }
@@ -132,11 +132,11 @@ struct owner {
   {
     return c.path;
   }
-  friend constexpr void on_entry(State&, owner&)
+  friend constexpr void enter(State&, owner&)
     requires Entry
   {
   }
-  friend constexpr void on_exit(State&, owner&)
+  friend constexpr void leave(State&, owner&)
     requires Exit
   {
   }

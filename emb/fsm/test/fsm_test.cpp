@@ -10,7 +10,7 @@ struct reopen {
   int width;
 };
 struct close {};
-struct update {};
+struct tick {};
 struct destroy {};
 struct unknown {};
 
@@ -44,7 +44,7 @@ struct context {
   int last_width = 0;
   int closed_entries = 0;
   int closed_exits = 0;
-  int updates = 0;
+  int ticks = 0;
 private:
   storage path;
   friend constexpr storage& state_of(context& c)
@@ -57,63 +57,63 @@ private:
   }
 };
 
-constexpr void on_entry(opened&, context& c)
+constexpr void enter(opened&, context& c)
 {
   ++c.open_entries;
 }
-constexpr void on_exit(opened& s, context& c)
+constexpr void leave(opened& s, context& c)
 {
   c.last_width = s.width;
   ++c.open_exits;
 }
-constexpr void on_entry(closed&, context& c)
+constexpr void enter(closed&, context& c)
 {
   ++c.closed_entries;
 }
-constexpr void on_exit(closed&, context& c)
+constexpr void leave(closed&, context& c)
 {
   ++c.closed_exits;
 }
 
-constexpr result on_event(opened& s, open const&, context&)
+constexpr result react(opened& s, open const&, context&)
 {
   ++s.count;
   return {};
 }
-constexpr auto on_event(opened&, close const&, context const&)
+constexpr auto react(opened&, close const&, context const&)
 {
   return fsm::transition_to<closed>();
 }
-constexpr auto on_event(closed&, open const&, context const&)
+constexpr auto react(closed&, open const&, context const&)
 {
   return opened{};
 }
-constexpr result on_event(closed&, close const&, context const&)
+constexpr result react(closed&, close const&, context const&)
 {
   return {};
 }
-constexpr result on_event(destroyed&, open const&, context const&)
+constexpr result react(destroyed&, open const&, context const&)
 {
   return {};
 }
-constexpr result on_event(destroyed&, close const&, context const&)
+constexpr result react(destroyed&, close const&, context const&)
 {
   return {};
 }
-constexpr result on_event(destroyed&, update const&, context const&)
+constexpr result react(destroyed&, tick const&, context const&)
 {
   return {};
 }
-constexpr auto on_event(update const&, context& c)
+constexpr auto react(tick const&, context& c)
 {
-  ++c.updates;
+  ++c.ticks;
   return fsm::no_transition();
 }
-constexpr auto on_event(destroy const&, context const&)
+constexpr auto react(destroy const&, context const&)
 {
   return destroyed{};
 }
-constexpr auto on_event(reopen const& e, context const&)
+constexpr auto react(reopen const& e, context const&)
 {
   return fsm::transition_to<opened>(e.width);
 }
@@ -126,9 +126,9 @@ concept single = requires(storage const& s) {
   s.get<S>();
   s.get_if<S>();
 };
-template<typename E>
-concept dispatchable =
-    requires(context& c, E const& e) { fsm::dispatch(c, e); };
+template<typename Input>
+concept processable =
+    requires(context& c, Input const& input) { fsm::process(c, input); };
 template<typename S>
 concept with_width = requires { fsm::transition_to<S>(3); };
 
@@ -143,7 +143,7 @@ static_assert(query<opened, closed, destroyed> && !query<opened>);
 static_assert(!query<>
               && !query<opened, unknown>
               && !query<opened, closed, opened>);
-static_assert(!dispatchable<unknown>);
+static_assert(!processable<unknown>);
 static_assert(with_width<opened> && !with_width<closed>);
 static_assert(
     std::same_as<decltype(std::declval<storage const&>().get<opened>()),
@@ -163,29 +163,28 @@ constexpr bool transitions()
       || path.id() != position::closed
       || c.closed_entries != 1)
     return false;
-  fsm::dispatch(c, update{});
-  fsm::dispatch(c, open{});
+  fsm::process(c, tick{});
+  fsm::process(c, open{});
   if (!path.is_any_of<opened, destroyed>()
       || path.try_id() != position::open
       || c.closed_exits != 1
       || c.open_entries != 1)
     return false;
-  fsm::dispatch(c, open{});
-  fsm::dispatch(c, update{});
+  fsm::process(c, open{});
+  fsm::process(c, tick{});
   if (path.get<opened>().count != 1
       || c.open_entries != 1
       || c.open_exits != 0
-      || c.updates != 2)
+      || c.ticks != 2)
     return false;
-  fsm::dispatch(c, close{});
-  fsm::dispatch(c, close{});
+  fsm::process(c, close{});
+  fsm::process(c, close{});
   if (c.open_exits != 1 || c.closed_entries != 2 || c.closed_exits != 1)
     return false;
-  fsm::dispatch(c, open{});
-  fsm::dispatch(c, destroy{});
-  fsm::dispatch(c, update{}); // The read-only state handler wins.
-  if (c.updates != 2 || c.open_exits != 2 || !path.is<destroyed>())
-    return false;
+  fsm::process(c, open{});
+  fsm::process(c, destroy{});
+  fsm::process(c, tick{}); // The read-only state handler wins.
+  if (c.ticks != 2 || c.open_exits != 2 || !path.is<destroyed>()) return false;
   fsm::stop(c);
   return !path.active() && !path.try_id() && !path.get_if<destroyed>();
 }
@@ -195,10 +194,10 @@ constexpr bool self_transition()
   context c;
   auto& path = state_of(c);
   fsm::start<opened>(c, 2);
-  fsm::dispatch(c, open{});
-  fsm::dispatch(c, reopen{3});
+  fsm::process(c, open{});
+  fsm::process(c, reopen{3});
   if (c.last_width != 2 || path.get<opened>().count != 0) return false;
-  fsm::dispatch(c, reopen{path.get<opened>().width});
+  fsm::process(c, reopen{path.get<opened>().width});
   auto const id = path.visit([](auto const& s) { return s.id; });
   if (id != position::open
       || path.get_if<opened>()->width != 3
@@ -224,7 +223,7 @@ constexpr bool active_leaf()
     if constexpr (std::same_as<decltype(s), opened&>) ++s.count;
   });
   if (calls != 1 || path.get<opened>().count != 1) return false;
-  fsm::dispatch(c, close{});
+  fsm::process(c, close{});
   std::as_const(path).for_each_active([&](auto& s) {
     if constexpr (std::same_as<decltype(s), closed const&>) ++calls;
   });
@@ -244,7 +243,7 @@ constexpr bool fold_leaf()
     return n + 1;
   });
   if (count != 8 || path.get<opened>().count != 1) return false;
-  fsm::dispatch(c, close{});
+  fsm::process(c, close{});
   auto matches = std::as_const(path).fold_active(0, [](int, auto& s) {
     return std::same_as<decltype(s), closed const&>;
   });

@@ -16,7 +16,7 @@ using emb::fsm::command::control_of;
 using emb::fsm::command::deliver;
 using emb::fsm::command::deliver_all;
 using emb::fsm::command::deliverable;
-using emb::fsm::command::dispatcher_of;
+using emb::fsm::command::processor_of;
 using emb::fsm::command::read;
 using emb::fsm::command::readable;
 using emb::fsm::command::some_channel;
@@ -148,10 +148,10 @@ struct rolling {
 
 // ---- the context -----------------------------------------------------------
 
-constexpr void on_entry(parked&, vehicle&) {}
-constexpr void on_exit(parked&, vehicle&) {}
-constexpr void on_entry(rolling&, vehicle&) {}
-constexpr void on_exit(rolling&, vehicle&) {}
+constexpr void enter(parked&, vehicle&) {}
+constexpr void leave(parked&, vehicle&) {}
+constexpr void enter(rolling&, vehicle&) {}
+constexpr void leave(rolling&, vehicle&) {}
 
 class vehicle {
   machine::state_type path;
@@ -188,14 +188,14 @@ public:
 // The states name controls and handle nothing themselves: every event reaches
 // the machine through a common handler.
 
-constexpr next on_event(go const&, vehicle& v)
+constexpr next react(go const&, vehicle& v)
 {
   v.last_gear = gear::forward;
   ++v.deliveries;
   return rolling{};
 }
 
-constexpr next on_event(halt const&, vehicle& v)
+constexpr next react(halt const&, vehicle& v)
 {
   v.last_gear = gear::neutral;
   ++v.deliveries;
@@ -204,7 +204,7 @@ constexpr next on_event(halt const&, vehicle& v)
 
 // the speed and limit channels both carry this event, and only the order tells
 // them apart
-constexpr next on_event(speed const& s, vehicle& v)
+constexpr next react(speed const& s, vehicle& v)
 {
   v.speeds[v.speed_count++] = s;
   ++v.deliveries;
@@ -314,17 +314,16 @@ struct class_state_control {
 
 static_assert(control_of<class_state_control, gear_channel, vehicle>);
 
-// ---- what the machine dispatches -------------------------------------------
+// ---- what the machine processes --------------------------------------------
 
 // one event, and a variant of events every one of which has a handler
-static_assert(dispatcher_of<vehicle, speed_channel>);
-static_assert(dispatcher_of<vehicle, gear_channel>);
+static_assert(processor_of<vehicle, speed_channel>);
+static_assert(processor_of<vehicle, gear_channel>);
 
 // a command that is no event of the machine's
-static_assert(!dispatcher_of<vehicle, odometer_channel>);
+static_assert(!processor_of<vehicle, odometer_channel>);
 
-// a variant is dispatched only if every event it can hold is: nothing handles
-// tow
+// Every alternative needs a handler. No handler accepts tow.
 struct tow {};
 
 struct towing_channel {
@@ -333,7 +332,7 @@ struct towing_channel {
   using control = typename S::gear_control;
 };
 
-static_assert(!dispatcher_of<vehicle, towing_channel>);
+static_assert(!processor_of<vehicle, towing_channel>);
 
 // ---- what is readable ------------------------------------------------------
 
@@ -357,7 +356,7 @@ static_assert(deliverable<gear_channel, vehicle>);
 static_assert(deliverable<speed_channel, vehicle>);
 static_assert(deliverable<limit_channel, vehicle>);
 
-// exhaustiveness: the vehicle dispatches the cruise channel's event and rolling
+// exhaustiveness: the vehicle processes the cruise channel's event and rolling
 // names a control for it, but parked does not
 static_assert(!deliverable<cruise_channel, vehicle>);
 
@@ -420,7 +419,7 @@ constexpr bool test_delivery_order()
   v.pedal_gear = gear::forward;
   v.pedal_speed = speed{10.f};
 
-  // one pass: the gear channel goes first, dispatching go moves the vehicle to
+  // one pass: the gear channel goes first, processing go moves the vehicle to
   // rolling, and the speed channel reads the state it moved to; the variant
   // hands over the one event it holds
   deliver_all<channels>(v);
@@ -453,7 +452,7 @@ constexpr bool test_nothing_to_restore()
   // the owner is what the state declares: leaving a state leaves nothing
   // behind that a later state would have to restore
   v.pedal_gear = gear::neutral;
-  machine::dispatch(v, halt{});
+  machine::process(v, halt{});
   deliver_all<channels>(v);
   return state_of(v).is<parked>()
       && v.last_gear == gear::neutral
@@ -493,7 +492,7 @@ constexpr bool test_read_follows_the_state()
       && read<throttle_channel>(v) == throttle{40.f};
 }
 
-constexpr bool test_read_dispatches_nothing()
+constexpr bool test_read_does_not_deliver()
 {
   vehicle v;
   v.pedal_gear = gear::forward;
@@ -512,6 +511,6 @@ static_assert(test_level_semantics());
 static_assert(test_nothing_to_restore());
 static_assert(test_one_event_two_channels());
 static_assert(test_read_follows_the_state());
-static_assert(test_read_dispatches_nothing());
+static_assert(test_read_does_not_deliver());
 
 } // namespace
