@@ -79,15 +79,15 @@ public:
 
 private:
   // Stop below the first ancestor containing the other leaf (the LCA).
-  // Always visit the leaf itself, even on a self-transition. Zero denotes
-  // the inactive slot at startup or shutdown.
+  // Always visit the leaf itself, even on a self-transition. At startup and
+  // shutdown variant_npos lies outside every subtree's range of leaf indices.
   template<typename S, bool Entering, typename Action>
   static constexpr void walk(std::size_t other, Action const& action)
   {
     if constexpr (!Entering) action.template operator()<S>();
     using parent = typename Layout::template parent<S>;
     if constexpr (!std::same_as<parent, void>) {
-      if (other == 0 || !Layout::template contains<parent>(other - 1))
+      if (!Layout::template contains<parent>(other))
         walk<parent, Entering>(other, action);
     }
     if constexpr (Entering) action.template operator()<S>();
@@ -142,8 +142,8 @@ private:
     std::visit(
         [&]<typename Target>(Target&& target) {
           if constexpr (listed_in<Target, state_list>) {
-            auto const from = path.leaf_.index();
-            leave_path(path, 1 + typelist_index_v<Target, state_list>, ctx);
+            auto const from = path.leaf_.index() - 1;
+            leave_path(path, typelist_index_v<Target, state_list>, ctx);
             enter_path<Target>(path, from, ctx, std::move(target));
           }
         },
@@ -215,7 +215,7 @@ public:
     auto& path = state_of(ctx);
     execution_guard guard(path.executing_);
     if (path.active()) EMB_PANIC("fsm: already active");
-    enter_path<Leaf>(path, 0, ctx, std::forward<Args>(args)...);
+    enter_path<Leaf>(path, std::variant_npos, ctx, std::forward<Args>(args)...);
   }
 
   template<context_for<state_type> Context, typename State>
@@ -243,7 +243,7 @@ public:
     auto& path = state_of(ctx);
     execution_guard guard(path.executing_);
     if (!path.active()) EMB_PANIC("fsm: stop while inactive");
-    leave_path(path, 0, ctx);
+    leave_path(path, std::variant_npos, ctx);
   }
 
   template<context_for<state_type> Context, typename Input>
