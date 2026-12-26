@@ -2,7 +2,7 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/machine.hpp>
+#include <emb/fsm/detail/layout.hpp>
 
 #include <algorithm>
 #include <variant>
@@ -148,6 +148,42 @@ using initial_leaf_t =
 // consumes the input without a transition.
 template<typename Tree>
 using next_state_t = typename detail::next_state<leaf_states_t<Tree>>::type;
+
+namespace detail {
+
+template<typename Tree>
+struct tree_layout : hierarchy<Tree> {
+  static constexpr bool hierarchical = true;
+  using result = next_state_t<Tree>;
+  using initial_state = initial_leaf_t<Tree, typename hierarchy<Tree>::root>;
+
+  template<typename S>
+  using target = initial_leaf_t<Tree, S>;
+  template<typename S>
+  using parent = parent_t<Tree, S>;
+  template<typename S>
+  static constexpr auto depth = hierarchy<Tree>::template lookup<S>::depth;
+
+  // Indices refer to the leaf list, independent of the storage representation.
+  template<typename S>
+  static constexpr bool contains(std::size_t index)
+  {
+    using leaves = typename hierarchy<Tree>::template lookup<S>::leaves;
+    constexpr auto first =
+        typelist_index_v<typelist_element_t<0, leaves>, leaf_states_t<Tree>>;
+    return index >= first && index < first + leaves::size;
+  }
+
+  static_assert(
+      []<typename... S>(typelist<S...>) {
+        return (
+            (listed_in<S, leaf_states_t<Tree>> || std::default_initializable<S>)
+            && ...);
+      }(all_states_t<Tree>{}),
+      "composite states must be default-initializable");
+};
+
+} // namespace detail
 
 } // namespace emb::fsm
 

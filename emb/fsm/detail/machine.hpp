@@ -4,12 +4,7 @@
 
 #include <emb/fsm/detail/storage.hpp>
 
-namespace emb::fsm {
-
-struct no_transition_t {};
-struct propagate_t {};
-
-namespace detail {
+namespace emb::fsm::detail {
 
 template<typename Context, typename Storage>
 concept context_for = requires(Context& ctx, Context const& c) {
@@ -91,13 +86,14 @@ template<typename Layout,
 class machine;
 
 template<typename Layout, typename Policy, typename... Leaves>
-class machine<Layout, Policy, typelist<Leaves...>> {
+class machine<Layout, Policy, typelist<Leaves...>>
+    : public transitions<Layout> {
   using nodes = typename Layout::states;
   static constexpr bool functional = std::same_as<Policy, functional_policy>;
 public:
   machine() = delete;
   using state_list = typelist<Leaves...>;
-  using next_state_type = typename Layout::result;
+  using typename transitions<Layout>::next_state_type;
   using state_type = storage<machine, Layout, state_list, functional>;
 
 private:
@@ -117,27 +113,6 @@ public:
   using reaction = std::conditional_t<std::same_as<Output, void>,
                                       next_state_type,
                                       output_reaction<Output>>;
-
-  template<listed_in<nodes> State, typename... Args>
-    requires std::constructible_from<typename Layout::template target<State>,
-                                     Args...>
-  [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
-  {
-    using leaf = typename Layout::template target<State>;
-    return next_state_type(std::in_place_type<leaf>,
-                           std::forward<Args>(args)...);
-  }
-
-  [[nodiscard]] static constexpr next_state_type no_transition()
-  {
-    return no_transition_t{};
-  }
-
-  [[nodiscard]] static constexpr next_state_type propagate()
-    requires Layout::hierarchical
-  {
-    return propagate_t{};
-  }
 
 private:
   template<typename Owner>
@@ -160,7 +135,7 @@ private:
     if constexpr (!Entering) action.template operator()<S>();
     using parent = typename Layout::template parent<S>;
     if constexpr (!std::same_as<parent, void>) {
-      if (!Layout::template contains<parent>(other))
+      if (other == 0 || !Layout::template contains<parent>(other - 1))
         walk<parent, Entering>(other, action);
     }
     if constexpr (Entering) action.template operator()<S>();
@@ -444,7 +419,6 @@ public:
   }
 };
 
-} // namespace detail
-} // namespace emb::fsm
+} // namespace emb::fsm::detail
 
 #endif
