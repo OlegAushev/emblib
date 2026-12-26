@@ -18,13 +18,6 @@ namespace emb::fsm {
 template<typename StateList>
 using finite_state_machine = detail::machine<detail::flat_layout<StateList>>;
 
-// Pass state_type directly to start, process and stop. process(state, input)
-// calls react(leaf, input) or react(input) with const references. There are
-// no entry or exit actions.
-template<typename StateList>
-using functional_state_machine =
-    detail::machine<detail::flat_layout<StateList>, detail::functional_policy>;
-
 } // namespace emb::fsm
 
 #endif

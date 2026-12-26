@@ -21,13 +21,6 @@ namespace emb::fsm {
 template<typename Tree>
 using hierarchical_state_machine = detail::machine<detail::tree_layout<Tree>>;
 
-// process(state, input) follows the same path and propagation rules.
-// react(node, input) receives const references. The common react(input)
-// follows the root. There are no entry or exit actions.
-template<typename Tree>
-using functional_hierarchical_state_machine =
-    detail::machine<detail::tree_layout<Tree>, detail::functional_policy>;
-
 } // namespace emb::fsm
 
 #endif
