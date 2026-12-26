@@ -14,8 +14,8 @@ namespace emb::fsm {
 // overload to be absent.
 // process(ctx, input) looks for react(node, input, ctx) from leaf to root.
 // A missing handler or propagate() passes the input to the parent, then to
-// react(input, ctx) after the root. For handlers returning reaction<Output>,
-// process returns the last handler's output after the transition.
+// react(input, ctx) after the root. process applies the transition and
+// returns void.
 // A transition keeps the common ancestors alive. All exit actions see the old
 // path, all entry actions see the new one.
 template<typename Tree>

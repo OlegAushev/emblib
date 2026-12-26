@@ -13,8 +13,7 @@ namespace emb::fsm {
 // has_entry_action or has_exit_action to false requires the corresponding
 // overload to be absent.
 // process(ctx, input) prefers react(leaf, input, ctx) to react(input, ctx).
-// If all handlers for the input return reaction<Output>, process returns the
-// output after the transition. For transition-only handlers it returns void.
+// Each handler requests a transition. process applies it and returns void.
 template<typename StateList>
 using finite_state_machine = detail::machine<detail::flat_layout<StateList>>;
 

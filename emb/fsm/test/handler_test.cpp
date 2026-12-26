@@ -8,6 +8,9 @@ using namespace emb::fsm;
 struct bad_leaf {};
 struct bad_parent {};
 struct bad_common {};
+struct hidden_common {};
+struct hidden_parent {};
+struct start {};
 struct rvalue_only {};
 struct source {
   static constexpr bad_leaf value(auto, auto const&)
@@ -69,6 +72,23 @@ constexpr propagate_t react(root&, bad_common const&, auto&)
   return {};
 }
 constexpr void react(bad_common const&, auto&) {}
+constexpr leaf react(leaf&, hidden_common const&, auto&)
+{
+  return {};
+}
+constexpr int react(hidden_common const&, auto&)
+{
+  return 1;
+}
+constexpr leaf react(leaf&, hidden_parent const&, auto&)
+{
+  return {};
+}
+constexpr void react(root&, hidden_parent const&, auto&) {}
+constexpr leaf react(start const&, auto&)
+{
+  return {};
+}
 constexpr no_transition_t react(rvalue_only&&, auto&)
 {
   return {};
@@ -85,6 +105,14 @@ static_assert(!processable<flat, bad_leaf> && !processable<nested, bad_leaf>);
 static_assert(!processable<flat, bad_common>
               && !processable<nested, bad_common>);
 static_assert(!processable<nested, bad_parent>);
+static_assert(!processable<flat, hidden_common>);
+static_assert(!processable<nested, hidden_parent>);
+template<typename M>
+concept transition_only = !requires { typename M::template reaction<int>; }
+                       && requires(context<M>& ctx) {
+                            { M::process(ctx, start{}) } -> std::same_as<void>;
+                          };
+static_assert(transition_only<flat> && transition_only<nested>);
 static_assert(command::readable<channel, context<flat>>);
 static_assert(command::readable<channel, context<nested>>);
 static_assert(!command::deliverable<channel, context<flat>>);

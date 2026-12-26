@@ -182,7 +182,7 @@ constexpr typename Channel::command read(Context const& ctx)
 // ------------------------------------------------------------------- delivery
 
 // Reads the command from the current state's control and calls process with
-// the event or the active alternative of a std::variant. Ignores any output.
+// the event or the active alternative of a std::variant.
 template<typename Channel, typename Context>
   requires deliverable<Channel, Context>
 constexpr void deliver(Context& ctx)
