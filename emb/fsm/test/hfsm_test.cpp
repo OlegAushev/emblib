@@ -229,6 +229,68 @@ static_assert(query<idle, starting, root>);
 static_assert(!query<> && !query<running, running> && !query<warm, unknown>);
 static_assert(!processable<unknown> && !processable<partial>);
 
+template<typename S>
+concept has_parent = requires(machine& m, S& s) { m.path.parent(s); };
+
+template<typename S, typename A>
+concept has_ancestor = requires(machine& m, S& s) { m.path.ancestor<A>(s); };
+
+static_assert(has_parent<warm> && has_parent<starting>);
+static_assert(!has_parent<root> && !has_parent<unknown>);
+static_assert(has_ancestor<warm, running> && has_ancestor<warm, root>);
+static_assert(!has_ancestor<warm, warm> && !has_ancestor<warm, ready>);
+static_assert(!has_ancestor<warm, idle> && !has_ancestor<running, starting>);
+static_assert(!has_ancestor<unknown, root> && !has_ancestor<warm, unknown>);
+
+constexpr bool ancestors()
+{
+  log l;
+  machine m{l};
+  fsm::start(m, warm{});
+  auto const& child = m.path.get<warm>();
+  auto& parent = m.path.parent(child);
+  auto& session = m.path.ancestor<running>(child);
+  static_assert(std::same_as<decltype(parent), starting&>);
+  static_assert(std::same_as<decltype(session), running&>);
+  auto const& path = m.path;
+  static_assert(std::same_as<decltype(path.parent(child)), starting const&>);
+  static_assert(
+      std::same_as<decltype(path.ancestor<running>(child)), running const&>);
+  if (&parent != path.get_if<starting>() || &session != &path.parent(parent))
+    return false;
+  ++session.count;
+  fsm::process(m, advance{});
+  auto const& sibling = path.get<ready>();
+  if (&path.parent(sibling) != &parent
+      || path.ancestor<running>(sibling).count != 1)
+    return false;
+  fsm::stop(m);
+  return true;
+}
+
+static_assert(ancestors());
+
+// The right type from a different instance still violates the precondition.
+template<bool Same>
+constexpr bool parent_in_context()
+{
+  log l;
+  machine a{l}, b{l};
+  fsm::start(a, warm{});
+  fsm::start(b, warm{});
+  auto const& child = (Same ? a : b).path.get<warm>();
+  bool const valid = &a.path.parent(child) == a.path.get_if<starting>();
+  fsm::stop(b);
+  fsm::stop(a);
+  return valid;
+}
+
+template<bool Same>
+concept valid_parent =
+    requires { typename std::bool_constant<parent_in_context<Same>()>; };
+
+static_assert(parent_in_context<true>() && !valid_parent<false>);
+
 template<typename State, typename... Args>
 concept can_request =
     requires(Args... args) { fsm::transition_to<State>(args...); };

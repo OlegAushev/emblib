@@ -216,6 +216,7 @@ struct relay {
   nested::state_type current;
   context<nested> receiver;
   tick const* seen = nullptr;
+  root const* parent = nullptr;
 
   friend constexpr auto& state_of(relay& r)
   {
@@ -230,20 +231,22 @@ struct relay {
 constexpr void enter(leaf&, relay&) {}
 constexpr void leave(leaf&, relay&) {}
 
-constexpr propagate_t react(leaf&, tick const& input, relay& r)
+constexpr propagate_t react(leaf& s, tick const& input, relay& r)
 {
   r.seen = &input;
+  r.parent = &state_of(r).parent(s);
   return {};
 }
 void react(leaf&, tick&, relay&) = delete;
 void react(leaf&, tick&&, relay&) = delete;
 
-constexpr no_transition_t react(root&, tick const& input, relay& r)
+constexpr no_transition_t react(root& s, tick const& input, relay& r)
 {
-  if (r.seen != &input) return {};
+  if (r.seen != &input || r.parent != &s) return {};
   if (!state_of(r.receiver).active()) nested::start(r.receiver);
   nested::process(r.receiver, input);
   r.seen = nullptr;
+  r.parent = nullptr;
   return {};
 }
 

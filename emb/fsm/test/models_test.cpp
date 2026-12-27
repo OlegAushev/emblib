@@ -31,6 +31,14 @@ static_assert(!std::convertible_to<no_transition_t, functional::state_type>);
 static_assert(
     std::same_as<contextual_tree::next_state_type, next_state_t<tree>>);
 
+template<typename M>
+concept hierarchy_queries = requires(typename M::state_type& path, idle& s) {
+  path.parent(s);
+  path.template ancestor<root>(s);
+};
+static_assert(hierarchy_queries<contextual_tree>);
+static_assert(!hierarchy_queries<contextual> && !hierarchy_queries<functional>);
+
 // For the same input, ADL must distinguish a contextual common handler
 // from a functional state handler even though both take two arguments.
 template<typename M>

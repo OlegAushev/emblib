@@ -6,6 +6,7 @@
 #include <emb/panic.hpp>
 
 #include <functional>
+#include <memory>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -93,6 +94,24 @@ public:
     auto* s = self.template get_if<S>();
     EMB_PRE(s != nullptr);
     return *s;
+  }
+
+  // The tree proves the relationship. The child must belong to this path;
+  // the path's constness determines access to the ancestor.
+  template<listed_in<nodes> Ancestor, listed_in<nodes> S>
+    requires Layout::hierarchical && (Layout::template is_ancestor<Ancestor, S>)
+  [[nodiscard]] constexpr auto& ancestor(this auto& self, S const& child)
+  {
+    EMB_PRE(self.template get_if<S>() == std::addressof(child));
+    return self.template get<Ancestor>();
+  }
+
+  template<listed_in<nodes> S>
+    requires Layout::hierarchical
+          && (!std::is_void_v<typename Layout::template parent<S>>)
+  [[nodiscard]] constexpr auto& parent(this auto& self, S const& child)
+  {
+    return self.template ancestor<typename Layout::template parent<S>>(child);
   }
 
   template<typename Visitor>

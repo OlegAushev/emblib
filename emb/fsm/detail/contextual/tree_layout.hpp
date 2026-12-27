@@ -51,6 +51,12 @@ struct tree_layout {
   template<typename S>
   static constexpr auto depth = hierarchy<Tree>::template lookup<S>::depth;
 
+  template<typename Ancestor, typename S>
+  static constexpr bool is_ancestor =
+      !std::same_as<Ancestor, S>
+      && listed_in<typename hierarchy<Tree>::template lookup<S>,
+                   typename hierarchy<Tree>::template lookup<Ancestor>::nodes>;
+
   // Path walks use zero-based leaf indices, excluding the inactive slot.
   template<typename S>
   static constexpr bool contains(std::size_t index)
