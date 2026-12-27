@@ -6,8 +6,6 @@
 #include <emb/fsm/detail/contextual/storage.hpp>
 #include <emb/fsm/transition.hpp>
 
-#include <array>
-
 namespace emb::fsm::detail::contextual {
 
 template<typename Context, typename Storage>
@@ -102,19 +100,46 @@ public:
   }
 
 private:
+  // Both dispatch tables have one entry per leaf. Check the index here:
+  // a debug std::array subscript can embed the full machine type in the
+  // assertion string for every input type.
+  static constexpr std::size_t leaf_index(state_type const& path)
+  {
+    auto const index = path.leaf_.index() - 1;
+    EMB_PRE(index < sizeof...(Leaves));
+    return index;
+  }
+
+  enum class phase {
+    exit,
+    destroy,
+    construct,
+    entry
+  };
+
   // Stop below the first ancestor containing the other leaf (the LCA).
   // Always visit the leaf itself, even on a self-transition. At startup and
   // shutdown variant_npos lies outside every subtree's range of leaf indices.
-  template<typename S, bool Entering, typename Action>
-  static constexpr void walk(std::size_t other, Action const& action)
+  // Only the leaf takes arguments. Siblings share each parent's four walks.
+  template<typename S, phase Phase, typename Context, typename... Args>
+  static constexpr void
+  walk(state_type& path, std::size_t other, Context& ctx, Args&&... args)
   {
-    if constexpr (!Entering) action.template operator()<S>();
+    if constexpr (Phase == phase::exit && exit_action_is<S, true>)
+      leave(path.template get<S>(), ctx);
+    if constexpr (Phase == phase::destroy)
+      path.template slot<S>().template emplace<0>();
+
     using parent = typename Layout::template parent<S>;
     if constexpr (!std::same_as<parent, void>) {
       if (!Layout::template contains<parent>(other))
-        walk<parent, Entering>(other, action);
+        walk<parent, Phase>(path, other, ctx);
     }
-    if constexpr (Entering) action.template operator()<S>();
+
+    if constexpr (Phase == phase::construct)
+      path.template slot<S>().template emplace<S>(std::forward<Args>(args)...);
+    if constexpr (Phase == phase::entry && entry_action_is<S, true>)
+      enter(path.template get<S>(), ctx);
   }
 
   template<typename Leaf, typename Context>
@@ -123,12 +148,8 @@ private:
                                         Context& ctx)
   {
     // Every exit action can still inspect the entire old path.
-    walk<Leaf, false>(to, [&]<typename S> {
-      if constexpr (exit_action_is<S, true>) leave(path.template get<S>(), ctx);
-    });
-    walk<Leaf, false>(to, [&]<typename S> {
-      path.template slot<S>().template emplace<0>();
-    });
+    walk<Leaf, phase::exit>(path, to, ctx);
+    walk<Leaf, phase::destroy>(path, to, ctx);
   }
 
   template<typename Context>
@@ -137,8 +158,9 @@ private:
                                    Context& ctx)
   {
     // Separate source and target selection avoids instantiating all pairs.
-    static constexpr std::array exits{&leave_path_from<Leaves, Context>...};
-    exits[path.leaf_.index() - 1](path, to, ctx);
+    using action = void (*)(state_type&, std::size_t, Context&);
+    static constexpr action exits[]{&leave_path_from<Leaves, Context>...};
+    exits[leaf_index(path)](path, to, ctx);
   }
 
   template<typename Leaf, typename Context, typename... Args>
@@ -146,16 +168,8 @@ private:
   enter_path(state_type& path, std::size_t from, Context& ctx, Args&&... args)
   {
     // Construct the entire new path before the first entry action.
-    walk<Leaf, true>(from, [&]<typename S> {
-      if constexpr (std::same_as<S, Leaf>)
-        path.leaf_.template emplace<S>(std::forward<Args>(args)...);
-      else
-        path.template slot<S>().template emplace<S>();
-    });
-    walk<Leaf, true>(from, [&]<typename S> {
-      if constexpr (entry_action_is<S, true>)
-        enter(path.template get<S>(), ctx);
-    });
+    walk<Leaf, phase::construct>(path, from, ctx, std::forward<Args>(args)...);
+    walk<Leaf, phase::entry>(path, from, ctx);
   }
 
   template<typename Context>
@@ -166,7 +180,7 @@ private:
     std::visit(
         [&]<typename Target>(Target&& target) {
           if constexpr (listed_in<Target, state_list>) {
-            auto const from = path.leaf_.index() - 1;
+            auto const from = leaf_index(path);
             leave_path(path, typelist_index_v<Target, state_list>, ctx);
             enter_path<Target>(path, from, ctx, std::move(target));
           }
@@ -223,9 +237,10 @@ private:
                                             Context& ctx)
     {
       // Leaves inheriting a handler share the same table entry point.
-      static constexpr std::array table{
+      using action = next_state_type (*)(state_type&, Input const&, Context&);
+      static constexpr action table[]{
           &lookup::template nearest<Leaves>::invoke...};
-      return table[path.leaf_.index() - 1](path, input, ctx);
+      return table[leaf_index(path)](path, input, ctx);
     }
   };
 
