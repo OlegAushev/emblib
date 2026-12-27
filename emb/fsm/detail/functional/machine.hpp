@@ -2,34 +2,48 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/functional_storage.hpp>
-#include <emb/fsm/detail/handler_lookup.hpp>
+#include <emb/fsm/detail/functional/handler_lookup.hpp>
+#include <emb/fsm/detail/functional/storage.hpp>
+#include <emb/fsm/transition.hpp>
 
-namespace emb::fsm::detail {
+namespace emb::fsm::detail::functional {
 
 template<typename T>
-concept functional_output =
-    std::same_as<T, void>
-    || (std::is_object_v<T> && std::is_move_constructible_v<T>);
+concept valid_output = std::same_as<T, void>
+                    || (std::is_object_v<T> && std::is_move_constructible_v<T>);
 
 template<typename Layout, typename Leaves = typename Layout::leaves>
-class functional_machine;
+class machine;
 
 template<typename Layout, typename... Leaves>
-class functional_machine<Layout, typelist<Leaves...>>
-    : public transitions<Layout> {
+class machine<Layout, typelist<Leaves...>> {
   using nodes = typename Layout::states;
-  static_assert(
-      []<typename... S>(typelist<S...>) {
-        return ((listed_in<S, typelist<Leaves...>> || std::is_empty_v<S>)
-                && ...);
-      }(nodes{}),
-      "functional composite states must be empty markers");
 public:
-  functional_machine() = delete;
+  machine() = delete;
   using state_list = typelist<Leaves...>;
-  using typename transitions<Layout>::next_state_type;
-  using state_type = functional_storage<functional_machine, Layout, state_list>;
+  using next_state_type = typename Layout::result;
+  using state_type = storage<machine, Layout, state_list>;
+
+  template<listed_in<nodes> State, typename... Args>
+    requires std::constructible_from<typename Layout::template target<State>,
+                                     Args...>
+  [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
+  {
+    using leaf = typename Layout::template target<State>;
+    return next_state_type(std::in_place_type<leaf>,
+                           std::forward<Args>(args)...);
+  }
+
+  [[nodiscard]] static constexpr next_state_type no_transition()
+  {
+    return no_transition_t{};
+  }
+
+  [[nodiscard]] static constexpr next_state_type propagate()
+    requires Layout::hierarchical
+  {
+    return propagate_t{};
+  }
 
 private:
   template<typename Output>
@@ -45,12 +59,12 @@ private:
   };
 
 public:
-  template<functional_output Output>
+  template<valid_output Output>
   using reaction = std::conditional_t<std::same_as<Output, void>,
                                       next_state_type,
                                       output_reaction<Output>>;
 
-  template<functional_output Output>
+  template<valid_output Output>
   using evaluation = std::conditional_t<std::same_as<Output, void>,
                                         state_type,
                                         output_evaluation<Output>>;
@@ -187,6 +201,6 @@ public:
   }
 };
 
-} // namespace emb::fsm::detail
+} // namespace emb::fsm::detail::functional
 
 #endif

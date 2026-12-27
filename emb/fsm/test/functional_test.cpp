@@ -1,7 +1,5 @@
-#include <emb/fsm/fsm.hpp>
 #include <emb/fsm/functional_fsm.hpp>
 #include <emb/fsm/functional_hfsm.hpp>
-#include <emb/fsm/hfsm.hpp>
 
 #include <concepts>
 #include <type_traits>
@@ -22,7 +20,6 @@ using tree =
     composite<root, initial<idle>, composite<active, initial<running>>>;
 using flat = functional_state_machine<states>;
 using nested = functional_hierarchical_state_machine<tree>;
-using contextual = finite_state_machine<states>;
 
 static_assert(std::same_as<flat::reaction<void>, flat::next_state_type>);
 static_assert(std::same_as<nested::reaction<void>, next_state_t<tree>>);
@@ -34,9 +31,13 @@ static_assert(!std::default_initializable<flat::state_type>);
 static_assert(!std::default_initializable<nested::state_type>);
 static_assert(sizeof(flat::state_type) == sizeof(std::variant<idle, running>));
 static_assert(sizeof(nested::state_type) == sizeof(flat::state_type));
-static_assert(!std::same_as<flat::state_type, contextual::state_type>);
-static_assert(!std::same_as<nested::state_type,
-                            hierarchical_state_machine<tree>::state_type>);
+
+template<typename... S>
+concept query = requires(nested::state_type const& s) { s.is_any_of<S...>(); };
+
+static_assert(query<idle, active>);
+static_assert(!query<> && !query<idle> && !query<idle, idle>);
+static_assert(!query<root, int>);
 
 struct run {
   int ticks;
@@ -54,7 +55,7 @@ constexpr flat::reaction<void> react(run const& input)
 }
 constexpr flat::reaction<int> react(idle const&, sample const&)
 {
-  return {{}, 0};
+  return {flat::no_transition(), 0};
 }
 constexpr flat::reaction<int> react(running const& s, sample const& input)
 {
@@ -84,6 +85,9 @@ constexpr bool countdown()
   if (s.get<running>().remaining != 2) return false;
   auto last = flat::evaluate(std::move(next), sample{});
   if (last.output != 0 || !last.state.is<idle>()) return false;
+  input.reset = true;
+  auto reset = flat::evaluate(snapshot, input);
+  if (reset.output != 0 || !reset.state.is<idle>()) return false;
   s = std::move(last.state);
   if (!s.is<idle>() || s.get_if<running>()) return false;
   s = snapshot;
@@ -137,11 +141,14 @@ constexpr bool propagation()
   if (started.value != 2 || !s.is<active>() || !s.is<root>()) return false;
   if (!s.is_any_of<idle, running>() || !s.is<running>()) return false;
   static_assert(std::same_as<decltype(s.get<active>()), active const&>);
-  auto const depth = s.fold_active(0, []<typename S>(int n, S&) {
+  auto const path = s.fold_active(0, []<typename S>(int n, S&) {
     static_assert(std::is_const_v<S>);
-    return n + 1;
+    if constexpr (std::same_as<S, root const>) return 10 * n + 1;
+    if constexpr (std::same_as<S, active const>) return 10 * n + 2;
+    if constexpr (std::same_as<S, running const>) return 10 * n + 3;
+    return 0;
   });
-  if (depth != 3) return false;
+  if (path != 123) return false;
   auto stay = nested::evaluate(s, request::stay);
   if (stay.output.value != 7 || stay.state.get<running>().remaining != 7)
     return false;
@@ -225,28 +232,6 @@ static_assert(!evaluable<flat, hidden_common>);
 static_assert(!evaluable<flat, partial>);
 static_assert(!evaluable<flat, mutable_state>);
 static_assert(!evaluable<flat, mutable_input>);
-static_assert(!evaluable<flat, sample, contextual::state_type>);
-static_assert(!evaluable<contextual, sample>);
-
-template<typename M>
-struct context {
-  typename M::state_type path;
-  friend constexpr auto& state_of(context& c)
-  {
-    return c.path;
-  }
-  friend constexpr auto const& state_of(context const& c)
-  {
-    return c.path;
-  }
-  friend constexpr void enter(auto&, context&) {}
-  friend constexpr void leave(auto&, context&) {}
-  friend constexpr auto react(sample const&, context&) ->
-      typename M::next_state_type
-  {
-    return idle{};
-  }
-};
 
 template<typename M>
 concept has_lifecycle =
@@ -256,25 +241,6 @@ concept has_lifecycle =
     || requires(typename M::state_type& s) { M::process(s, sample{}); };
 
 static_assert(!has_lifecycle<flat> && !has_lifecycle<nested>);
-static_assert(!evaluable<flat, sample, context<flat>>);
-
-// Both models see the same states and input. The two-argument react is a
-// leaf handler in the functional machine and a common handler in the other.
-static_assert([] {
-  auto state = flat::initial<running>(5);
-  context<contextual> ctx;
-  contextual::start<running>(ctx, 5);
-  sample input;
-  input.elapsed = 2;
-  static_assert(std::same_as<decltype(contextual::process(ctx, input)), void>);
-  contextual::process(ctx, input);
-  if (!state_of(ctx).is<idle>() || flat::evaluate(state, input).output != 3)
-    return false;
-  input.reset = true;
-  auto [next, remaining] = flat::evaluate(state, input);
-  contextual::stop(ctx);
-  return remaining == 0 && next.is<idle>() && state.is<running>();
-}());
 
 // Evaluation needs neither copying nor assignment, even on a self-transition.
 struct token {

@@ -4,18 +4,18 @@
 
 #include <concepts>
 
-namespace emb::fsm::detail {
+namespace emb::fsm::detail::functional {
 
-// Overloads supplies the ADL expression (result_t) and the matching call
-// (handler). Only a missing overload permits fallback, never a wrong result.
+// Prefer react(state, input) to react(input). Select the nearest overload
+// before checking the output types of all reactions for this input.
 template<typename Layout, typename Overloads>
 struct handler_lookup {
   template<typename... State>
   static constexpr bool has =
       requires { typename Overloads::template result_t<State...>; };
 
-  // The empty argument pack denotes the common handler. Deduce void for an
-  // uncovered path so the check does not depend on function addresses.
+  // The empty argument pack denotes the common handler. A path with no
+  // handler at all yields void.
   template<typename State>
   static consteval auto find()
   {
@@ -32,6 +32,6 @@ struct handler_lookup {
   using nearest = decltype(find<State>());
 };
 
-} // namespace emb::fsm::detail
+} // namespace emb::fsm::detail::functional
 
 #endif

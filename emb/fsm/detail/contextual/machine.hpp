@@ -2,12 +2,13 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/handler_lookup.hpp>
-#include <emb/fsm/detail/storage.hpp>
+#include <emb/fsm/detail/contextual/handler_lookup.hpp>
+#include <emb/fsm/detail/contextual/storage.hpp>
+#include <emb/fsm/transition.hpp>
 
 #include <array>
 
-namespace emb::fsm::detail {
+namespace emb::fsm::detail::contextual {
 
 template<typename Context, typename Storage>
 concept context_for = requires(Context& ctx, Context const& c) {
@@ -69,15 +70,36 @@ template<typename Layout, typename Leaves = typename Layout::leaves>
 class machine;
 
 template<typename Layout, typename... Leaves>
-class machine<Layout, typelist<Leaves...>> : public transitions<Layout> {
+class machine<Layout, typelist<Leaves...>> {
   using nodes = typename Layout::states;
   template<typename Context>
   static constexpr bool has_actions = check_actions<Context>(nodes{});
 public:
   machine() = delete;
   using state_list = typelist<Leaves...>;
-  using typename transitions<Layout>::next_state_type;
+  using next_state_type = typename Layout::result;
   using state_type = storage<machine, Layout, state_list>;
+
+  template<listed_in<nodes> State, typename... Args>
+    requires std::constructible_from<typename Layout::template target<State>,
+                                     Args...>
+  [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
+  {
+    using leaf = typename Layout::template target<State>;
+    return next_state_type(std::in_place_type<leaf>,
+                           std::forward<Args>(args)...);
+  }
+
+  [[nodiscard]] static constexpr next_state_type no_transition()
+  {
+    return no_transition_t{};
+  }
+
+  [[nodiscard]] static constexpr next_state_type propagate()
+    requires Layout::hierarchical
+  {
+    return propagate_t{};
+  }
 
 private:
   // Stop below the first ancestor containing the other leaf (the LCA).
@@ -260,6 +282,6 @@ public:
   }
 };
 
-} // namespace emb::fsm::detail
+} // namespace emb::fsm::detail::contextual
 
 #endif

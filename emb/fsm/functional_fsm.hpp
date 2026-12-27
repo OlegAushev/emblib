@@ -2,7 +2,8 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/functional_machine.hpp>
+#include <emb/fsm/detail/functional/flat_layout.hpp>
+#include <emb/fsm/detail/functional/machine.hpp>
 
 namespace emb::fsm {
 
@@ -11,7 +12,7 @@ namespace emb::fsm {
 // references. It returns the next state, paired with the output if present.
 template<typename StateList>
 using functional_state_machine =
-    detail::functional_machine<detail::flat_layout<StateList>>;
+    detail::functional::machine<detail::functional::flat_layout<StateList>>;
 
 } // namespace emb::fsm
 

@@ -2,8 +2,8 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/functional_machine.hpp>
-#include <emb/fsm/hierarchy.hpp>
+#include <emb/fsm/detail/functional/machine.hpp>
+#include <emb/fsm/detail/functional/tree_layout.hpp>
 
 namespace emb::fsm {
 
@@ -12,7 +12,7 @@ namespace emb::fsm {
 // leaf to root, then tries react(input). The last handler supplies the output.
 template<typename Tree>
 using functional_hierarchical_state_machine =
-    detail::functional_machine<detail::tree_layout<Tree>>;
+    detail::functional::machine<detail::functional::tree_layout<Tree>>;
 
 } // namespace emb::fsm
 

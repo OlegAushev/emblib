@@ -2,8 +2,8 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/machine.hpp>
-#include <emb/fsm/hierarchy.hpp>
+#include <emb/fsm/detail/contextual/machine.hpp>
+#include <emb/fsm/detail/contextual/tree_layout.hpp>
 
 namespace emb::fsm {
 
@@ -19,7 +19,8 @@ namespace emb::fsm {
 // A transition keeps the common ancestors alive. All exit actions see the old
 // path, all entry actions see the new one.
 template<typename Tree>
-using hierarchical_state_machine = detail::machine<detail::tree_layout<Tree>>;
+using hierarchical_state_machine =
+    detail::contextual::machine<detail::contextual::tree_layout<Tree>>;
 
 } // namespace emb::fsm
 

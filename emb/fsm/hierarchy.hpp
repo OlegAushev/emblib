@@ -2,9 +2,9 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/layout.hpp>
+#include <emb/fsm/transition.hpp>
+#include <emb/meta/typelist.hpp>
 
-#include <algorithm>
 #include <variant>
 
 namespace emb::fsm {
@@ -36,8 +36,8 @@ struct join<First, Rest...> {
 template<typename... Lists>
 using join_t = typename join<Lists...>::type;
 
-// Preorder keeps the leaves of any subtree contiguous in the state variant.
-// No node or parent pointer is stored in the machine.
+// Preorder keeps the leaves of each subtree contiguous in leaf_states_t.
+// Describing the tree requires no complete state types.
 template<typename State, typename Parent, std::size_t Depth = 0>
 struct node {
   static constexpr auto depth = Depth;
@@ -80,33 +80,15 @@ struct node<composite<State, Children...>, Parent, Depth> {
 template<typename Nodes>
 struct node_index;
 
-template<typename... States>
-auto level_slot(typelist<States...>) -> std::variant<std::monostate, States...>;
-
 template<typename... Nodes>
 struct node_index<typelist<Nodes...>> {
+  using nodes = typelist<Nodes...>;
   using states = typelist<typename Nodes::state...>;
   static_assert(duplicate_free_typelist<states>,
                 "a state may occur only once in a hierarchy");
 
   template<listed_in<states> State>
-  using lookup =
-      typelist_element_t<typelist_index_v<State, states>, typelist<Nodes...>>;
-
-  // Nodes of equal depth are mutually exclusive. All leaves share a
-  // separate slot, even when the tree is unbalanced.
-  template<std::size_t Depth>
-  using level =
-      join_t<std::conditional_t<Nodes::branch && Nodes::depth == Depth,
-                                typelist<typename Nodes::state>,
-                                typelist<>>...>;
-
-  template<std::size_t... I>
-  static auto slots(std::index_sequence<I...>)
-      -> std::tuple<decltype(level_slot(level<I>{}))...>;
-
-  using levels =
-      decltype(slots(std::make_index_sequence<std::max({Nodes::depth...})>{}));
+  using lookup = typelist_element_t<typelist_index_v<State, states>, nodes>;
 };
 
 template<typename Tree>
@@ -148,42 +130,6 @@ using initial_leaf_t =
 // consumes the input without a transition.
 template<typename Tree>
 using next_state_t = typename detail::next_state<leaf_states_t<Tree>>::type;
-
-namespace detail {
-
-template<typename Tree>
-struct tree_layout : hierarchy<Tree> {
-  static constexpr bool hierarchical = true;
-  using result = next_state_t<Tree>;
-  using initial_state = initial_leaf_t<Tree, typename hierarchy<Tree>::root>;
-
-  template<typename S>
-  using target = initial_leaf_t<Tree, S>;
-  template<typename S>
-  using parent = parent_t<Tree, S>;
-  template<typename S>
-  static constexpr auto depth = hierarchy<Tree>::template lookup<S>::depth;
-
-  // Indices refer to the leaf list, independent of the storage representation.
-  template<typename S>
-  static constexpr bool contains(std::size_t index)
-  {
-    using leaves = typename hierarchy<Tree>::template lookup<S>::leaves;
-    constexpr auto first =
-        typelist_index_v<typelist_element_t<0, leaves>, leaf_states_t<Tree>>;
-    return index >= first && index < first + leaves::size;
-  }
-
-  static_assert(
-      []<typename... S>(typelist<S...>) {
-        return (
-            (listed_in<S, leaf_states_t<Tree>> || std::default_initializable<S>)
-            && ...);
-      }(all_states_t<Tree>{}),
-      "composite states must be default-initializable");
-};
-
-} // namespace detail
 
 } // namespace emb::fsm
 

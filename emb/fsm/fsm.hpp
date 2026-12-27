@@ -2,7 +2,8 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/machine.hpp>
+#include <emb/fsm/detail/contextual/flat_layout.hpp>
+#include <emb/fsm/detail/contextual/machine.hpp>
 
 namespace emb::fsm {
 
@@ -15,7 +16,8 @@ namespace emb::fsm {
 // process(ctx, input) prefers react(leaf, input, ctx) to react(input, ctx).
 // Each handler requests a transition. process applies it and returns void.
 template<typename StateList>
-using finite_state_machine = detail::machine<detail::flat_layout<StateList>>;
+using finite_state_machine =
+    detail::contextual::machine<detail::contextual::flat_layout<StateList>>;
 
 } // namespace emb::fsm
 
