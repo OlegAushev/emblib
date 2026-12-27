@@ -27,8 +27,7 @@ concept functional_states = requires { typename functional_state_machine<T>; };
 
 static_assert(functional_states<states> && !functional_states<tree>);
 static_assert(!std::same_as<contextual::state_type, functional::state_type>);
-static_assert(
-    std::same_as<contextual::next_state_type, functional::next_state_type>);
+static_assert(!std::convertible_to<no_transition_t, functional::state_type>);
 static_assert(
     std::same_as<contextual_tree::next_state_type, next_state_t<tree>>);
 
@@ -53,23 +52,23 @@ struct context {
   }
 };
 
-constexpr functional::reaction<int> react(idle const&, sample const&)
+constexpr functional::result<int> react(idle s, sample const&)
 {
-  return {{}, 0};
+  return {s, 0};
 }
-constexpr functional::reaction<int> react(running const& s, sample const& input)
+constexpr functional::result<int> react(running s, sample const& input)
 {
-  auto const left = s.remaining - input.elapsed;
-  return {running{left}, left};
+  s.remaining -= input.elapsed;
+  return {s, s.remaining};
 }
 
 template<typename M, typename State = typename M::state_type>
-concept evaluable = requires(State&& s, sample const& input) {
-  M::evaluate(std::forward<State>(s), input);
+concept can_step = requires(State&& s, sample const& input) {
+  M::step(std::forward<State>(s), input);
 };
-static_assert(!evaluable<contextual>);
-static_assert(!evaluable<functional, contextual::state_type>);
-static_assert(!evaluable<functional, context<functional>>);
+static_assert(!can_step<contextual>);
+static_assert(!can_step<functional, contextual::state_type>);
+static_assert(!can_step<functional, context<functional>>);
 
 static_assert([] {
   auto state = functional::initial<running>(5);
@@ -78,7 +77,7 @@ static_assert([] {
   sample input{2};
   static_assert(std::same_as<decltype(contextual::process(ctx, input)), void>);
   contextual::process(ctx, input);
-  auto [next, remaining] = functional::evaluate(state, input);
+  auto [next, remaining] = functional::step(state, input);
   if (!state_of(ctx).is<idle>()) return false;
   contextual::stop(ctx);
   return remaining == 3

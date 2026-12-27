@@ -5,6 +5,7 @@
 #include <emb/meta/typelist.hpp>
 #include <emb/panic.hpp>
 
+#include <concepts>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -27,6 +28,15 @@ class storage {
   }
 public:
   using machine_type = Machine;
+
+  template<typename S>
+    requires listed_in<std::remove_cvref_t<S>, state_list>
+          && std::constructible_from<std::remove_cvref_t<S>, S>
+  constexpr storage(S&& state)
+      : state_(std::in_place_type<std::remove_cvref_t<S>>,
+               std::forward<S>(state))
+  {
+  }
 
   template<listed_in<state_list> S>
   [[nodiscard]] constexpr bool is() const noexcept

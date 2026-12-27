@@ -7,16 +7,16 @@
 | --- | --- | --- |
 | Контекстная FSM | `finite_state_machine<StateList>` | `machine::process(ctx, input)` |
 | Контекстная HFSM | `hierarchical_state_machine<Hierarchy>` | `machine::process(ctx, input)` |
-| Функциональная FSM | `functional_state_machine<StateList>` | `machine::evaluate(state, input)` |
+| Функциональная FSM | `functional_state_machine<StateList>` | `machine::step(state, input)` |
 
 Контекстная машина изменяет состояние и контекст на месте. Её операции
 `start`, `process` и `stop` возвращают `void`. Эту модель удобно использовать,
 если при переходах нужно управлять оборудованием или ресурсами.
 
 Функциональная машина работает со значениями. `initial` создаёт начальное
-состояние, `evaluate` вычисляет следующее и при необходимости возвращает
+состояние, `step` вычисляет следующее и при необходимости возвращает
 выходное значение (`output`). Одно и то же копируемое состояние можно передать
-в несколько вызовов `evaluate` с разными входными данными.
+в несколько вызовов `step` с разными входными данными.
 
 Входом (`input`) может быть событие, команда или снимок сигналов за один такт.
 За один шаг все обработчики `react` получают один объект по `Input const&`.
@@ -33,7 +33,7 @@
 Контекстная машина реализована в `emb/fsm/detail/contextual/`, функциональная —
 в `emb/fsm/detail/functional/`. Каждая модель реализует свои правила переходов,
 поиск обработчиков и хранилище. Заголовки одной модели не подключают реализацию
-другой. Обе модели используют `no_transition_t` из `transition.hpp`.
+другой.
 
 Плоская и иерархическая контекстные машины используют общий код исполнения.
 Для HFSM описание дерева и тип запроса на переход `next_state_t<Tree>` вынесены
@@ -42,11 +42,14 @@
 
 ## Функциональная модель
 
-`machine::evaluate(state, input)` принимает `machine::state_type` по значению.
-Свободная функция `react(State const&, Input const&)` получает текущее состояние
-и входные данные только для чтения. Она возвращает запрос на переход и,
-если нужно, выходное значение. Машина применяет запрос и возвращает результат
-вычисления. Повторный вызов требует явно передать выбранное состояние.
+`machine::step(state, input)` вычисляет один шаг автомата:
+`(состояние, вход) → (следующее состояние, выход)`. Если выходное значение
+не требуется, `step` возвращает только следующее состояние. Его можно
+передать в следующий вызов `step`.
+
+Обработчик `react(State s, Input const& input)` получает состояние по значению.
+Он может изменить локальную переменную `s` и вернуть её, сохранить прежнее
+значение или вернуть состояние другого типа.
 
 Например, команда `arm` задаёт длительность таймера. На каждом такте машина
 получает снимок `sample` с прошедшим временем и уровнем сигнала сброса.
@@ -54,6 +57,8 @@
 
 ```cpp
 #include <emb/fsm/functional_fsm.hpp>
+
+#include <utility>
 
 namespace timer {
 
@@ -68,35 +73,34 @@ struct sample {
 };
 
 using machine = emb::fsm::functional_state_machine<emb::typelist<idle, running>>;
-using reaction = machine::reaction<unsigned>;
+using result = machine::result<unsigned>;
 
-constexpr machine::reaction<void> react(arm const& input)
+constexpr machine::result<void> react(arm const& input)
 {
   if (input.duration == 0) return idle{};
   return running{input.duration};
 }
 
-constexpr reaction react(idle const&, sample const&)
+constexpr result react(idle s, sample const&)
 {
-  return {{}, 0};
+  return {s, 0};
 }
 
-constexpr reaction react(running const& s, sample const& input)
+constexpr result react(running s, sample const& input)
 {
   if (input.reset || input.elapsed >= s.remaining) return {idle{}, 0};
-  if (input.elapsed == 0) return {{}, s.remaining};
-  auto const remaining = s.remaining - input.elapsed;
-  return {running{remaining}, remaining};
+  s.remaining -= input.elapsed;
+  return {s, s.remaining};
 }
 
 static_assert([] {
   auto state = machine::initial<idle>();
-  state = machine::evaluate(std::move(state), arm{5});
+  state = machine::step(std::move(state), arm{5});
   auto const snapshot = state;
 
-  auto [next, left] = machine::evaluate(snapshot, sample{2, false});
+  auto [next, left] = machine::step(snapshot, sample{2, false});
   if (left != 3 || next.get<running>().remaining != 3) return false;
-  auto reset = machine::evaluate(snapshot, sample{2, true});
+  auto reset = machine::step(snapshot, sample{2, true});
   if (reset.output != 0 || !reset.state.is<idle>()) return false;
   return snapshot.get<running>().remaining == 5;
 }());
@@ -105,58 +109,62 @@ static_assert([] {
 ```
 
 Машина находит обработчики через ADL. Для каждой пары типов состояния и входа
-она выбирает `react(state, input)`, а при его отсутствии — `react(input)`.
+она выбирает `react(std::move(s), input)`, а при его отсутствии — `react(input)`.
 Если для какого-либо состояния нет ни одного из этих обработчиков, вызов
-`evaluate` для данного типа входа недоступен. Общий обработчик объявляйте
+`step` для данного типа входа недоступен. Общий обработчик объявляйте
 в пространстве имён входного типа. В примере `react(arm const&)` работает
-для обоих состояний.
+для обоих состояний. Он определяет следующее состояние по одному лишь входу.
 
-`initial<idle>()` и `initial<running>(5u)` создают значение выбранного состояния.
+`machine::initial<running>(5u)` конструирует `running` сразу в хранилище.
+Готовое значение любого состояния из списка неявно преобразуется в
+`machine::state_type`, например `machine::state_type state = idle{};`.
 У функциональной машины нет `start`, `stop` и `active`.
 `state_of`, `enter`, `leave` и признаки действий не используются.
-Самопереход `running{remaining}` задаёт новое значение состояния. Пустой переход
-при `elapsed == 0` и `reset == false` сохраняет прежнее значение.
 
 ### Копирование и перемещение
 
-`evaluate(state, input)` копирует состояние, `evaluate(std::move(state), input)`
+`step(state, input)` копирует состояние, `step(std::move(state), input)`
 передаёт его перемещением. Если хотя бы одно состояние некопируемое, используйте
 вторую форму или передайте временное значение. Копирование и присваивание
 доступны на тех же условиях, что и у `std::variant` всех типов состояний.
-Самому `evaluate` присваивание не требуется: результат можно принять в новую
+Самому `step` присваивание не требуется: результат можно принять в новую
 переменную.
+
+`step` передаёт активное состояние из своего локального хранилища в `react`
+перемещением. Если обработчику достаточно доступа для чтения, он может принять
+`State const&`. Входные данные всегда передаются по `Input const&`.
 
 Снимок `auto snapshot = state` можно сохранить в памяти и позднее восстановить
 присваиванием `state = snapshot`, если состояния поддерживают эти операции.
 При копировании действуют обычные правила копирования типов состояний,
 в том числе для указателей на внешние объекты.
 
-### Результаты `react` и `evaluate`
+### Результат `react` и `step`
 
-| Выход | Результат обработчика `react` | Результат операции `evaluate` |
+| Выход | Тип результата | Сохранение состояния в `react` |
 | --- | --- | --- |
-| Нет | `reaction<void>` = `next_state_type` | `evaluation<void>` = `state_type` |
-| Тип `T` | `reaction<T>` с полями `transition`, `output` | `evaluation<T>` с полями `state`, `output` |
+| Нет | `machine::result<void>` = `machine::state_type` | `return s;` |
+| Тип `T` | `machine::result<T>` с полями `state`, `output` | `return {s, output};` |
 
-`transition` содержит запрос на переход. `state` содержит готовое состояние
-для следующего вызова. Если обработчик запрашивает `no_transition()`,
-`evaluate` возвращает прежнее значение состояния. Выходное значение доступно
-и при отсутствии перехода.
+Без выхода обработчик также может вернуть конкретный тип состояния, например
+`idle`. `step` преобразует его в `machine::state_type`. Для перемещения
+состояния в поле результата с выходом используйте `return {std::move(s), output};`.
+Вычислите `output` до перемещения, если для этого нужны данные из `s`.
 
 Тип результата выводится отдельно для каждой машины и типа входа. Если хотя бы
-одна перегрузка возвращает реакцию с выходным значением, все найденные
-перегрузки должны возвращать `machine::reaction<T>` с тем же типом `T`.
+одна перегрузка возвращает выходное значение, все найденные
+перегрузки должны возвращать `machine::result<T>` с тем же типом `T`.
 Общий обработчик проверяется, даже если у каждого состояния есть свой.
-При несовпадении типов `evaluate` не проходит проверку ограничений.
+При несовпадении типов `step` не проходит проверку ограничений.
 
 Выходное значение должно иметь объектный тип, допускающий конструирование
 перемещением. Конструктор по умолчанию, копирование и присваивание не требуются.
 Не возвращайте в `output` указатели или ссылки на состояние, полученное в `react`:
-это часть локального параметра `evaluate`, в том числе при `no_transition()`.
+время его жизни заканчивается к моменту возврата из `step`.
 
-`reaction` и `evaluation` — шаблоны-псевдонимы. Если вспомогательная функция
-принимает `machine::reaction<T> const&`, компилятор не выводит `T` из этого
-параметра. Укажите `T` явно или примите реакцию целиком через `auto const&`.
+`result` — шаблон-псевдоним. Если вспомогательная функция принимает
+`machine::result<T> const&`, компилятор не выводит `T` из этого параметра.
+Укажите `T` явно или примите результат целиком через `auto const&`.
 
 ## Контекстная модель
 
@@ -286,11 +294,10 @@ constexpr void enter(root&, context& c) { c.enabled = false; }
 проверяется общий обработчик. Каждый путь должен иметь обработчик для
 данного типа входа.
 
-## Запрос на переход в обеих моделях
+### Запрос на переход в контекстной машине
 
-В контекстной машине и в функциональной машине без выхода результат каждого
-обработчика должен неявно преобразовываться в `machine::next_state_type`.
-В функциональной машине с выходом тот же тип имеет поле `transition` реакции.
+Результат каждого обработчика должен неявно преобразовываться
+в `machine::next_state_type`.
 Варианты запроса:
 
 * `return {};` в функции с явным типом результата `machine::next_state_type`
@@ -299,7 +306,7 @@ constexpr void enter(root&, context& c) { c.enabled = false; }
 * `return machine::propagate();` в HFSM передаёт вход выше. За последним
   обработчиком распространение завершается без перехода.
 
-В плоских машинах `machine::next_state_type` — это
+В плоской контекстной машине `machine::next_state_type` — это
 `std::variant<no_transition_t, States...>`, в HFSM —
 `std::variant<no_transition_t, propagate_t, Leaves...>`. Для HFSM тип запроса
 доступен также как `emb::fsm::next_state_t<Tree>`. Его можно использовать
@@ -433,13 +440,18 @@ constexpr code telemetry_code(auto const& state)
   объявление пустого хранилища и `start` на
   `auto state = machine::initial<State>(args...)`. Уберите `stop`.
 * Если функциональная машина использовала дерево, перечислите его листья
-  в `functional_state_machine<emb::typelist<...>>`. В `initial` и `transition_to`
-  явно указывайте целевое состояние. Общую логику перенесите в `react(input)`
+  в `functional_state_machine<emb::typelist<...>>`. В `initial` явно указывайте
+  начальное состояние. Общую логику перенесите в `react(input)`
   или в функцию, которую вызывают нужные обработчики. Для условной передачи
   управления вместо `propagate()` вызовите эту функцию явно.
 * В функциональной машине замените `for_each_active` и `fold_active` вызовом
   `visit`: посетитель получает единственное текущее состояние.
-* Вместо `process(state, input)` сохраните результат `evaluate`. Если обработчик
-  возвращает только переход, результатом будет новое состояние. Если есть
-  выходное значение, примите оба поля через `auto [next, output]` и передайте
-  `next` в следующий вызов `evaluate`.
+* В функциональной машине замените `reaction<T>` и `evaluation<T>` на `result<T>`,
+  а `next_state_type` — на `result<void>`. Вместо `transition_to<S>(args...)`
+  возвращайте `S{args...}` или `machine::initial<S>(args...)`. Для сохранения
+  состояния вместо `no_transition()` или пустого запроса верните само состояние.
+  Если общий обработчик должен сохранить состояние, добавьте ему первый
+  параметр `auto s`.
+* Вместо `evaluate(state, input)` или `process(state, input)` используйте
+  `step(state, input)`. Сохраните новое состояние или примите оба поля через
+  `auto [next, output]` и передайте `next` в следующий вызов `step`.

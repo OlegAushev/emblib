@@ -3,6 +3,7 @@
 #include <concepts>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 namespace {
 using namespace emb::fsm;
@@ -16,10 +17,11 @@ using states = emb::typelist<idle, running>;
 using flat = functional_state_machine<states>;
 
 static_assert(std::same_as<flat::state_list, states>);
-static_assert(std::same_as<flat::next_state_type,
-                           std::variant<no_transition_t, idle, running>>);
-static_assert(std::same_as<flat::reaction<void>, flat::next_state_type>);
-static_assert(std::same_as<flat::evaluation<void>, flat::state_type>);
+static_assert(std::same_as<flat::result<void>, flat::state_type>);
+static_assert(std::is_aggregate_v<flat::result<int>>);
+static_assert(std::convertible_to<idle, flat::state_type>);
+static_assert(std::convertible_to<running const&, flat::state_type>);
+static_assert(!std::convertible_to<int, flat::state_type>);
 static_assert(std::copyable<flat::state_type>);
 static_assert(!std::default_initializable<flat::state_type>);
 static_assert(sizeof(flat::state_type) == sizeof(std::variant<idle, running>));
@@ -41,44 +43,44 @@ struct sample {
   sample(sample const&) = delete;
 };
 
-constexpr flat::reaction<void> react(run const& input)
+constexpr flat::result<void> react(run const& input)
 {
   return running{input.ticks};
 }
-constexpr flat::reaction<int> react(idle const&, sample const&)
+constexpr flat::result<int> react(idle s, sample const&)
 {
-  return {flat::no_transition(), 0};
+  return {s, 0};
 }
-constexpr flat::reaction<int> react(running const& s, sample const& input)
+constexpr flat::result<int> react(running s, sample const& input)
 {
   if (input.reset || input.elapsed >= s.remaining) return {idle{}, 0};
-  auto const remaining = s.remaining - input.elapsed;
-  return {running{remaining}, remaining};
+  s.remaining -= input.elapsed;
+  return {s, s.remaining};
 }
 void react(running&, sample const&) = delete;
 void react(running const&, sample&) = delete;
 
 constexpr bool countdown()
 {
-  auto s = flat::initial<idle>();
+  flat::state_type s = idle{};
   static_assert(
-      std::same_as<decltype(flat::evaluate(s, run{2})), flat::state_type>);
-  static_assert(std::same_as<decltype(flat::evaluate(s, sample{})),
-                             flat::evaluation<int>>);
+      std::same_as<decltype(flat::step(s, run{2})), flat::state_type>);
+  static_assert(
+      std::same_as<decltype(flat::step(s, sample{})), flat::result<int>>);
   static_assert(std::same_as<decltype(s.get<running>()), running const&>);
   static_assert(std::same_as<decltype(s.get_if<idle>()), idle const*>);
-  auto const idle_result = flat::evaluate(s, sample{});
+  auto const idle_result = flat::step(s, sample{});
   if (idle_result.output != 0 || !idle_result.state.is<idle>()) return false;
-  s = flat::evaluate(std::move(s), run{2});
+  s = flat::step(std::move(s), run{2});
   auto const snapshot = s;
   sample input;
-  auto [next, remaining] = flat::evaluate(s, input);
+  auto [next, remaining] = flat::step(s, input);
   if (remaining != 1 || next.get<running>().remaining != 1) return false;
   if (s.get<running>().remaining != 2) return false;
-  auto last = flat::evaluate(std::move(next), sample{});
+  auto last = flat::step(std::move(next), sample{});
   if (last.output != 0 || !last.state.is<idle>()) return false;
   input.reset = true;
-  auto reset = flat::evaluate(snapshot, input);
+  auto reset = flat::step(snapshot, input);
   if (reset.output != 0 || !reset.state.is<idle>()) return false;
   s = std::move(last.state);
   if (!s.is<idle>() || s.get_if<running>()) return false;
@@ -97,24 +99,24 @@ struct receipt {
   constexpr explicit receipt(int n) : value(n) {}
   constexpr explicit receipt(receipt&&) = default;
 };
-using reply = flat::reaction<receipt>;
+using reply = flat::result<receipt>;
 struct request {
   int ticks;
 };
 
 constexpr reply react(request const& in)
 {
-  return {flat::transition_to<running>(in.ticks), receipt{0}};
+  return {running{in.ticks}, receipt{0}};
 }
 constexpr reply react(running const& s, request const&)
 {
-  return {flat::no_transition(), receipt{s.remaining}};
+  return {s, receipt{s.remaining}};
 }
 
 static_assert([] {
-  auto [s, started] = flat::evaluate(flat::initial<idle>(), request{7});
+  auto [s, started] = flat::step(flat::initial<idle>(), request{7});
   if (started.value != 0 || !s.is_any_of<idle, running>()) return false;
-  auto [next, existing] = flat::evaluate(s, request{9});
+  auto [next, existing] = flat::step(s, request{9});
   return existing.value == 7 && next.get<running>().remaining == 7;
 }());
 
@@ -125,29 +127,29 @@ struct partial {};
 struct mutable_state {};
 struct mutable_input {};
 
-constexpr flat::reaction<int> react(idle const&, mixed const&)
+constexpr flat::result<int> react(idle s, mixed const&)
 {
-  return {};
+  return {s, 0};
 }
 constexpr idle react(running const&, mixed const&)
 {
   return {};
 }
-constexpr flat::reaction<int> react(idle const&, mismatch const&)
+constexpr flat::result<int> react(idle s, mismatch const&)
 {
-  return {};
+  return {s, 0};
 }
-constexpr flat::reaction<long> react(running const&, mismatch const&)
+constexpr flat::result<long> react(running s, mismatch const&)
 {
-  return {};
+  return {s, 0};
 }
 constexpr idle react(auto const&, hidden_common const&)
 {
   return {};
 }
-constexpr flat::reaction<int> react(hidden_common const&)
+constexpr flat::result<int> react(hidden_common const&)
 {
-  return {};
+  return {idle{}, 0};
 }
 constexpr idle react(idle const&, partial const&)
 {
@@ -167,16 +169,16 @@ constexpr idle react(mutable_input&)
 }
 
 template<typename M, typename Input, typename State = typename M::state_type>
-concept evaluable = requires(State&& s, Input const& input) {
-  M::evaluate(std::forward<State>(s), input);
+concept can_step = requires(State&& s, Input const& input) {
+  M::step(std::forward<State>(s), input);
 };
 
-static_assert(!evaluable<flat, mixed>);
-static_assert(!evaluable<flat, mismatch>);
-static_assert(!evaluable<flat, hidden_common>);
-static_assert(!evaluable<flat, partial>);
-static_assert(!evaluable<flat, mutable_state>);
-static_assert(!evaluable<flat, mutable_input>);
+static_assert(!can_step<flat, mixed>);
+static_assert(!can_step<flat, mismatch>);
+static_assert(!can_step<flat, hidden_common>);
+static_assert(!can_step<flat, partial>);
+static_assert(!can_step<flat, mutable_state>);
+static_assert(!can_step<flat, mutable_input>);
 
 template<typename M>
 concept has_lifecycle =
@@ -193,27 +195,45 @@ concept has_hierarchy =
       s.fold_active(0, [](int n, auto&) { return n + 1; });
     };
 
+template<typename M>
+concept has_transition_requests =
+    requires { typename M::next_state_type; } || requires {
+      M::no_transition();
+    } || requires { M::template transition_to<idle>(); };
+
 static_assert(!has_lifecycle<flat>);
 static_assert(!has_hierarchy<flat>);
+static_assert(!has_transition_requests<flat>);
 
-// Evaluation needs neither copying nor assignment, even on a self-transition.
+// Moving into a by-value handler needs neither copying nor assignment.
 struct token {
   int const value;
   constexpr explicit token(int n) : value(n) {}
-  constexpr explicit token(token&&) = default;
+  constexpr token(token&&) = default;
 };
 using movable = functional_state_machine<emb::typelist<token, idle>>;
 struct change {
   int amount;
 };
-constexpr movable::next_state_type react(token const& s, change const& in)
+constexpr movable::result<void> react(token s, change const& in)
 {
-  if (!in.amount) return {};
-  return movable::transition_to<token>(s.value + in.amount);
+  if (!in.amount) return s;
+  return token{s.value + in.amount};
 }
-constexpr no_transition_t react(idle const&, change const&)
+constexpr idle react(idle s, change const&)
 {
-  return {};
+  return s;
+}
+
+struct inspect {};
+constexpr movable::result<receipt> react(token s, inspect const&)
+{
+  auto const value = s.value;
+  return {std::move(s), receipt{value}};
+}
+constexpr movable::result<receipt> react(idle s, inspect const&)
+{
+  return {s, receipt{0}};
 }
 
 template<typename M>
@@ -223,15 +243,17 @@ static_assert(!starts_by_default<flat>);
 static_assert(!starts_by_default<movable>);
 static_assert(!std::is_copy_constructible_v<movable::state_type>);
 static_assert(!std::is_move_assignable_v<movable::state_type>);
-static_assert(!evaluable<movable, change, movable::state_type&>);
-static_assert(evaluable<movable, change>);
+static_assert(!std::convertible_to<token&, movable::state_type>);
+static_assert(!can_step<movable, change, movable::state_type&>);
+static_assert(can_step<movable, change>);
 static_assert([] {
   auto a = movable::initial<token>(5);
-  auto b = movable::evaluate(std::move(a), change{0});
+  auto b = movable::step(std::move(a), change{0});
   if (b.get<token>().value != 5) return false;
-  auto c = movable::evaluate(std::move(b), change{3});
-  auto d = movable::evaluate(movable::initial<idle>(), change{1});
-  return c.get<token>().value == 8 && d.is<idle>();
+  auto c = movable::step(std::move(b), change{3});
+  auto [next, output] = movable::step(std::move(c), inspect{});
+  if (next.get<token>().value != 8 || output.value != 8) return false;
+  return movable::step(idle{}, change{1}).is<idle>();
 }());
 
 } // namespace
