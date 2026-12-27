@@ -1,6 +1,5 @@
 #include <emb/fsm/fsm.hpp>
 #include <emb/fsm/functional_fsm.hpp>
-#include <emb/fsm/functional_hfsm.hpp>
 #include <emb/fsm/hfsm.hpp>
 
 #include <concepts>
@@ -22,20 +21,19 @@ using tree = composite<root, initial<idle>, running>;
 using contextual = finite_state_machine<states>;
 using functional = functional_state_machine<states>;
 using contextual_tree = hierarchical_state_machine<tree>;
-using functional_tree = functional_hierarchical_state_machine<tree>;
 
+template<typename T>
+concept functional_states = requires { typename functional_state_machine<T>; };
+
+static_assert(functional_states<states> && !functional_states<tree>);
 static_assert(!std::same_as<contextual::state_type, functional::state_type>);
-static_assert(
-    !std::same_as<contextual_tree::state_type, functional_tree::state_type>);
 static_assert(
     std::same_as<contextual::next_state_type, functional::next_state_type>);
 static_assert(
     std::same_as<contextual_tree::next_state_type, next_state_t<tree>>);
-static_assert(
-    std::same_as<functional_tree::next_state_type, next_state_t<tree>>);
 
 // For the same input, ADL must distinguish a contextual common handler
-// from a functional leaf handler even though both take two arguments.
+// from a functional state handler even though both take two arguments.
 template<typename M>
 struct context {
   typename M::state_type path;

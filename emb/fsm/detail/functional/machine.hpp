@@ -2,9 +2,13 @@
 
 #if __cplusplus >= 202300
 
-#include <emb/fsm/detail/functional/handler_lookup.hpp>
 #include <emb/fsm/detail/functional/storage.hpp>
 #include <emb/fsm/transition.hpp>
+
+#include <concepts>
+#include <type_traits>
+#include <utility>
+#include <variant>
 
 namespace emb::fsm::detail::functional {
 
@@ -12,37 +16,29 @@ template<typename T>
 concept valid_output = std::same_as<T, void>
                     || (std::is_object_v<T> && std::is_move_constructible_v<T>);
 
-template<typename Layout, typename Leaves = typename Layout::leaves>
+template<typename StateList>
 class machine;
 
-template<typename Layout, typename... Leaves>
-class machine<Layout, typelist<Leaves...>> {
-  using nodes = typename Layout::states;
+template<typename... States>
+class machine<typelist<States...>> {
+  static_assert(sizeof...(States) > 0, "at least one state is required");
 public:
   machine() = delete;
-  using state_list = typelist<Leaves...>;
-  using next_state_type = typename Layout::result;
-  using state_type = storage<machine, Layout, state_list>;
+  using state_list = typelist<States...>;
+  using next_state_type = std::variant<no_transition_t, States...>;
+  using state_type = storage<machine, States...>;
 
-  template<listed_in<nodes> State, typename... Args>
-    requires std::constructible_from<typename Layout::template target<State>,
-                                     Args...>
+  template<listed_in<state_list> State, typename... Args>
+    requires std::constructible_from<State, Args...>
   [[nodiscard]] static constexpr next_state_type transition_to(Args&&... args)
   {
-    using leaf = typename Layout::template target<State>;
-    return next_state_type(std::in_place_type<leaf>,
+    return next_state_type(std::in_place_type<State>,
                            std::forward<Args>(args)...);
   }
 
   [[nodiscard]] static constexpr next_state_type no_transition()
   {
     return no_transition_t{};
-  }
-
-  [[nodiscard]] static constexpr next_state_type propagate()
-    requires Layout::hierarchical
-  {
-    return propagate_t{};
   }
 
 private:
@@ -69,129 +65,85 @@ public:
                                         state_type,
                                         output_evaluation<Output>>;
 
-  template<listed_in<state_list> Leaf, typename... Args>
-    requires std::constructible_from<Leaf, Args...>
+  template<listed_in<state_list> State, typename... Args>
+    requires std::constructible_from<State, Args...>
   [[nodiscard]] static constexpr state_type initial(Args&&... args)
   {
-    return state_type(std::in_place_type<Leaf>, std::forward<Args>(args)...);
-  }
-
-  [[nodiscard]] static constexpr state_type initial()
-    requires Layout::hierarchical
-          && std::default_initializable<typename Layout::initial_state>
-  {
-    return initial<typename Layout::initial_state>();
+    return state_type(std::in_place_type<State>, std::forward<Args>(args)...);
   }
 
 private:
-  // A leaf or a transition tag may stand in for reaction<void>.
+  // A state or no_transition_t may stand in for reaction<void>.
   template<typename R>
   struct handler_traits {
     using output_type = void;
     static constexpr bool valid = std::convertible_to<R, next_state_type>;
-
-    static constexpr auto const& transition(next_state_type const& r)
-    {
-      return r;
-    }
   };
 
   template<typename Output>
   struct handler_traits<output_reaction<Output>> {
     using output_type = Output;
     static constexpr bool valid = true;
-
-    static constexpr auto const& transition(output_reaction<Output> const& r)
-    {
-      return r.transition;
-    }
   };
 
   template<typename Input>
   struct handlers {
-    template<typename... State>
-    using result_t = decltype(react(std::declval<State const&>()...,
-                                    std::declval<Input const&>()));
-    using lookup = handler_lookup<Layout, handlers>;
-
-    template<typename... State>
-    struct handler {
-      using traits = handler_traits<result_t<State...>>;
-      using output_type = typename traits::output_type;
-      using R = reaction<output_type>;
-
-      static constexpr R invoke(state_type const& state, Input const& input)
-      {
-        if constexpr (Layout::hierarchical && sizeof...(State) != 0) {
-          using parent = typename Layout::template parent<State...>;
-          using up = typename lookup::template nearest<parent>;
-          if constexpr (!std::is_void_v<up>) {
-            R r = react(state.template get<State>()..., input);
-            if (std::holds_alternative<propagate_t>(traits::transition(r)))
-              return up::invoke(state, input);
-            return r;
-          }
-        }
-        return react(state.template get<State>()..., input);
-      }
-    };
-
-    template<typename Output, typename... State>
-    static consteval bool valid()
+    // With no matching handler, invoke returns void and accepts() rejects it.
+    template<typename State>
+    static constexpr decltype(auto) invoke(State const& state,
+                                           Input const& input)
     {
-      if constexpr (!lookup::template has<State...>)
-        return true;
-      else {
-        using traits = handler_traits<result_t<State...>>;
-        return traits::valid
-            && std::same_as<Output, typename traits::output_type>;
-      }
+      if constexpr (requires { react(state, input); })
+        return react(state, input);
+      else if constexpr (requires { react(input); })
+        return react(input);
     }
 
-    // Check every overload, including shadowed parents and the common handler.
-    template<typename... States>
-    static consteval bool accepts(typelist<States...>)
-    {
-      if constexpr ((std::is_void_v<typename lookup::template nearest<Leaves>>
-                     || ...))
-        return false;
-      else {
-        using first = typelist_element_t<0, state_list>;
-        using output = typename lookup::template nearest<first>::output_type;
-        return valid<output>() && (valid<output, States>() && ...);
-      }
-    }
+    template<typename State>
+    using result_t = decltype(invoke(std::declval<State const&>(),
+                                     std::declval<Input const&>()));
+    using first = typelist_element_t<0, state_list>;
+    using output_type = typename handler_traits<result_t<first>>::output_type;
 
-    static constexpr auto invoke(state_type const& state, Input const& input)
+    template<typename R>
+    static constexpr bool valid =
+        handler_traits<R>::valid
+        && std::same_as<output_type, typename handler_traits<R>::output_type>;
+
+    static consteval bool accepts()
     {
-      return state.visit([&]<typename Leaf>(Leaf const&) {
-        return lookup::template nearest<Leaf>::invoke(state, input);
-      });
+      // Check the common handler even if every state has its own overload.
+      if constexpr (requires(Input const& input) { react(input); }) {
+        using common = decltype(react(std::declval<Input const&>()));
+        if constexpr (!valid<common>) return false;
+      }
+      return (valid<result_t<States>> && ...);
     }
   };
 
-  // Both no_transition and propagation past the last handler retain the leaf.
-  // Construct the result directly, even if the leaf cannot be assigned.
+  // Construct the result directly, even if the state cannot be assigned.
   static constexpr state_type apply(state_type&& state, next_state_type&& next)
   {
     return std::visit(
         [&]<typename Target>(Target&& target) -> state_type {
-          if constexpr (listed_in<Target, state_list>)
-            return initial<Target>(std::move(target));
-          else
+          if constexpr (std::same_as<Target, no_transition_t>)
             return std::move(state);
+          else
+            return initial<Target>(std::move(target));
         },
         std::move(next));
   }
 
 public:
   template<typename Input>
-    requires(handlers<Input>::accepts(nodes{}))
+    requires(handlers<Input>::accepts())
   [[nodiscard]] static constexpr auto evaluate(state_type state,
                                                Input const& input)
   {
-    auto r = handlers<Input>::invoke(state, input);
-    using Output = typename handler_traits<decltype(r)>::output_type;
+    using Output = typename handlers<Input>::output_type;
+    auto r = state.visit([&](auto const& s) -> reaction<Output> {
+      return handlers<Input>::invoke(s, input);
+    });
     if constexpr (std::is_void_v<Output>)
       return apply(std::move(state), std::move(r));
     else
