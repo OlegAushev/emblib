@@ -4,6 +4,9 @@
 
 namespace emb::fsm {
 
+template<typename Root>
+class transition;
+
 // Consume the input without changing the active leaf.
 struct no_transition_t {};
 

@@ -4,6 +4,7 @@
 
 #include <emb/fsm/detail/contextual/flat_layout.hpp>
 #include <emb/fsm/detail/contextual/machine.hpp>
+#include <emb/fsm/state_machine.hpp>
 
 namespace emb::fsm {
 

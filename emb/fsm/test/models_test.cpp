@@ -22,6 +22,19 @@ using contextual = finite_state_machine<states>;
 using functional = functional_state_machine<states>;
 using contextual_tree = hierarchical_state_machine<tree>;
 
+struct controller {
+  using child_states = emb::typelist<struct waiting>;
+  using initial_state = waiting;
+};
+struct waiting {
+  using parent_state = controller;
+};
+using unified = state_machine<controller>;
+static_assert(unified::is_flat);
+static_assert(std::same_as<unified::state_list, emb::typelist<waiting>>);
+static_assert(
+    std::same_as<all_states_t<controller>, emb::typelist<controller, waiting>>);
+
 template<typename T>
 concept functional_states = requires { typename functional_state_machine<T>; };
 

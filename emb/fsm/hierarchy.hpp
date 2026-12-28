@@ -5,6 +5,9 @@
 #include <emb/fsm/transition.hpp>
 #include <emb/meta/typelist.hpp>
 
+#include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <variant>
 
 namespace emb::fsm {
@@ -35,6 +38,93 @@ struct join<First, Rest...> {
 
 template<typename... Lists>
 using join_t = typename join<Lists...>::type;
+
+template<typename S>
+concept branch = requires { typename S::child_states; };
+
+template<typename S>
+concept child = requires { typename S::parent_state; };
+
+template<typename S>
+struct root_of {
+  using type = S;
+};
+
+template<child S>
+struct root_of<S> : root_of<typename S::parent_state> {};
+
+template<typename S>
+using root_t = typename root_of<S>::type;
+
+// Check each edge before expanding its children. A repeated type on the
+// current path would otherwise instantiate an unbounded recursion.
+template<typename S, typename Parent = void, typename Seen = typelist<>>
+consteval bool valid_tree()
+{
+  static_assert(requires { sizeof(S); }, "fsm: incomplete state");
+  if constexpr (!std::is_class_v<S> || std::is_final_v<S> || listed_in<S, Seen>)
+    return false;
+  else {
+    if constexpr (std::same_as<Parent, void>) {
+      if constexpr (child<S> || !branch<S>) return false;
+    }
+    else if constexpr (!requires {
+                         requires std::same_as<typename S::parent_state,
+                                               Parent>;
+                       } || !std::default_initializable<S>)
+      return false;
+
+    if constexpr (!branch<S>)
+      return !requires { typename S::initial_state; };
+    else if constexpr (requires {
+                         requires duplicate_free_typelist<
+                             typename S::child_states>;
+                         requires listed_in<typename S::initial_state,
+                                            typename S::child_states>;
+                       }) {
+      return []<typename... C>(typelist<C...>) {
+        return (valid_tree<C, S, typelist_append_t<Seen, S>>() && ...);
+      }(typename S::child_states{});
+    }
+    else
+      return false;
+  }
+}
+
+template<typename S>
+struct subtree {
+  using states = typelist<S>;
+  using leaves = states;
+  using initial_leaf = S;
+  static constexpr std::size_t depth = 0;
+};
+
+template<typename S, typename Children>
+struct branches;
+
+template<typename S, typename... C>
+struct branches<S, typelist<C...>> {
+  using states = join_t<typelist<S>, typename subtree<C>::states...>;
+  using leaves = join_t<typename subtree<C>::leaves...>;
+  using initial_leaf =
+      typename subtree<typename S::initial_state>::initial_leaf;
+  static constexpr std::size_t depth = 1 + std::max({subtree<C>::depth...});
+};
+
+template<branch S>
+struct subtree<S> : branches<S, typename S::child_states> {};
+
+template<typename T, typename S>
+concept descendant =
+    !std::same_as<S, T> && listed_in<T, typename subtree<S>::states>;
+
+template<std::size_t Max>
+using index_t = std::conditional_t<
+    (Max <= std::numeric_limits<std::uint8_t>::max()),
+    std::uint8_t,
+    std::conditional_t<(Max <= std::numeric_limits<std::uint16_t>::max()),
+                       std::uint16_t,
+                       std::size_t>>;
 
 // Preorder keeps the leaves of each subtree contiguous in leaf_states_t.
 // Describing the tree requires no complete state types.
@@ -92,7 +182,10 @@ struct node_index<typelist<Nodes...>> {
 };
 
 template<typename Tree>
-struct hierarchy;
+struct hierarchy : subtree<Tree> {
+  static_assert(valid_tree<Tree>(),
+                "fsm: invalid root, parent, children or initial state");
+};
 
 template<typename State, typename... Children>
 struct hierarchy<composite<State, Children...>>
