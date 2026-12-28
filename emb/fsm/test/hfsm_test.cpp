@@ -1,4 +1,3 @@
-#include <emb/fsm/command.hpp>
 #include <emb/fsm/hfsm.hpp>
 
 #include <string_view>
@@ -36,20 +35,6 @@ struct partial {};
 struct bubble {};
 struct unknown {};
 
-struct command_source {
-  template<typename Channel>
-  static constexpr run value(Channel, machine const&)
-  {
-    return {};
-  }
-};
-
-struct channel {
-  using command = run;
-  template<typename S>
-  using control = typename S::source;
-};
-
 struct log {
   char entries[32]{};
   std::size_t size = 0;
@@ -81,9 +66,7 @@ struct running : actions<'R', 'r'> {
 struct starting : actions<'S', 's'> {};
 
 template<char Enter, char Exit>
-struct leaf : actions<Enter, Exit> {
-  using source = command_source;
-};
+struct leaf : actions<Enter, Exit> {};
 
 struct idle : leaf<'I', 'i'> {};
 struct warm : leaf<'W', 'w'> {};
@@ -216,7 +199,6 @@ static_assert(std::same_as<parent_t<tree, root>, void>);
 static_assert(std::same_as<parent_t<tree, warm>, starting>);
 static_assert(std::same_as<initial_leaf_t<tree, running>, warm>);
 static_assert(std::same_as<initial_leaf_t<tree, active>, active>);
-static_assert(command::deliverable<channel, machine>);
 
 template<typename... S>
 concept query = requires(machine const& m) { m.path.is_any_of<S...>(); };
@@ -305,7 +287,7 @@ constexpr bool paths()
     machine m{l};
     fsm::start(m);
     if (l.read() != "PI" || !m.path.is<idle>()) return false;
-    command::deliver<channel>(m);
+    fsm::process(m, run{});
     if (l.read() != "iRSW") return false;
     if (!m.path.is<root>()
         || !m.path.is<running>()
@@ -319,7 +301,7 @@ constexpr bool paths()
     if (l.read() != "wD" || !m.path.is<ready>()) return false;
     fsm::process(m, advance{});
     if (l.read() != "dsA" || m.path.get<active>().power != 42) return false;
-    command::deliver<channel>(m);
+    fsm::process(m, run{});
     if (l.read() != "aA" || m.path.get<active>().power != 43) return false;
     fsm::process(m, restart{}); // active targets its ancestor running
     if (session != m.path.get_if<running>() || session->count != 1)
@@ -436,16 +418,16 @@ constexpr bool fold_path()
       || m.path.get<running>().count != 1)
     return false;
 
-  // The root has no command source. A false result must still reach the leaf.
+  // A false accumulator at the root must still reach the leaf.
   int calls = 0;
   auto const& states = m.path;
-  bool all_have_source = states.fold_active(true, [&]<typename S>(bool all, S&) {
+  bool all_nonroot = states.fold_active(true, [&]<typename S>(bool all, S&) {
     static_assert(std::is_const_v<S>);
     ++calls;
-    return all && requires { typename S::source; };
+    return all && !std::same_as<S, root const>;
   });
   fsm::stop(m);
-  return !all_have_source && calls == 4;
+  return !all_nonroot && calls == 4;
 }
 
 static_assert(fold_path());

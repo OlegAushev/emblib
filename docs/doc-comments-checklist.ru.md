@@ -312,7 +312,6 @@ emblib не попал. Такие файлы помечены «песочни�
 - [ ] `emb/foc/to_polar.hpp`
 - [ ] `emb/foc/types.hpp`
 - [ ] `emb/foc/utility.hpp`
-- [ ] `emb/fsm/command.hpp`
 - [ ] `emb/fsm/detail/contextual/flat_layout.hpp`
 - [ ] `emb/fsm/detail/contextual/handler_lookup.hpp`
 - [ ] `emb/fsm/detail/contextual/machine.hpp`

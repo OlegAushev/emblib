@@ -1,4 +1,3 @@
-#include <emb/fsm/command.hpp>
 #include <emb/fsm/fsm.hpp>
 #include <emb/fsm/hfsm.hpp>
 
@@ -12,20 +11,7 @@ struct hidden_common {};
 struct hidden_parent {};
 struct start {};
 struct rvalue_only {};
-struct source {
-  static constexpr bad_leaf value(auto, auto const&)
-  {
-    return {};
-  }
-};
-struct channel {
-  using command = bad_leaf;
-  template<typename S>
-  using control = typename S::control;
-};
-struct leaf {
-  using control = source;
-};
+struct leaf {};
 struct root {};
 using flat = finite_state_machine<emb::typelist<leaf>>;
 using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
@@ -112,12 +98,6 @@ concept transition_only = !requires { typename M::template reaction<int>; }
                             { M::process(ctx, start{}) } -> std::same_as<void>;
                           };
 static_assert(transition_only<flat> && transition_only<nested>);
-static_assert(command::readable<channel, context<flat>>);
-static_assert(command::readable<channel, context<nested>>);
-static_assert(!command::deliverable<channel, context<flat>>);
-static_assert(!command::deliverable<channel, context<nested>>);
-static_assert(!command::readable<channel, int>);
-static_assert(!command::deliverable<channel, int>);
 
 namespace actions {
 
