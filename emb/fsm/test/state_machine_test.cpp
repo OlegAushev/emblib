@@ -84,13 +84,13 @@ struct starting {
 };
 struct warm {
   using parent_state = starting;
-  using active = node<warm>;
+  using node = emb::fsm::node<warm>;
   int attempts;
   constexpr warm() = default;
   warm(warm&&) = delete;
-  constexpr void enter(this active& self);
-  constexpr void leave(this active& self);
-  constexpr next react(this active& self, input const& in);
+  constexpr void enter(this node& self);
+  constexpr void leave(this node& self);
+  constexpr next react(this node& self, input const& in);
 };
 
 constexpr void running::enter(this node<running>& self)
@@ -103,15 +103,15 @@ constexpr void running::leave(this node<running>& self)
   if (!self.is_any_of<warm, work>()) EMB_PANIC("old path missing");
   self.parent().add('r');
 }
-constexpr void warm::enter(this active& self)
+constexpr void warm::enter(this node& self)
 {
   self.root().add('W');
 }
-constexpr void warm::leave(this active& self)
+constexpr void warm::leave(this node& self)
 {
   self.root().add('w');
 }
-constexpr next warm::react(this active& self, input const& in)
+constexpr next warm::react(this node& self, input const& in)
 {
   self.root().seen = &in;
   ++self.ancestor<running>().count;

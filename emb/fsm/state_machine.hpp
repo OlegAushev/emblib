@@ -3,22 +3,9 @@
 #if __cplusplus >= 202300
 
 #include <emb/fsm/path.hpp>
+#include <emb/fsm/transition.hpp>
 
 namespace emb::fsm {
-
-// May be named in a handler declaration before Root or its children are
-// complete. Keep the explicit target: its initial leaf need not be the
-// first state that has to be reconstructed.
-template<typename Root>
-class [[nodiscard]] transition {
-  friend class state_machine<Root>;
-  using code = detail::index_t<all_states_t<Root>::size>;
-  code target_;
-  constexpr explicit transition(std::size_t target)
-      : target_(static_cast<code>(target))
-  {
-  }
-};
 
 namespace detail {
 
@@ -60,11 +47,18 @@ using handler_t = typename decltype(nearest<S, Input>())::type;
 
 // Only the local reaction counts. The machine checks path coverage separately.
 template<typename State, typename Input>
-concept handles_input =
-    detail::input_type<Input> && requires(node<State>& s, Input const& input) {
-      { s.react(input) } -> std::same_as<transition<detail::root_t<State>>>;
-    };
+concept handles_input = detail::input_type<Input>
+                     && std::is_class_v<State>
+                     && detail::valid_tree<detail::root_t<State>>()
+                     && listed_in<State, all_states_t<detail::root_t<State>>>
+                     && requires(node<State>& s, Input const& input) {
+                          {
+                            s.react(input)
+                          } -> std::same_as<transition<detail::root_t<State>>>;
+                        };
 
+// A static machine for a complete tree of states. Root owns the common data
+// and reactions; each instance has its own nonmovable state_type.
 template<typename Root>
 class state_machine {
   using tree = detail::hierarchy<Root>;
@@ -83,6 +77,7 @@ public:
   static constexpr auto depth = tree::depth;
   static constexpr bool is_flat = depth == 1;
 
+  // Reenter T even if it is already active, then follow its initial children.
   template<listed_in<states> T>
     requires(!std::same_as<T, Root>)
   static constexpr next_state_type transition_to() noexcept
@@ -90,11 +85,13 @@ public:
     return next_state_type(id<T>);
   }
 
+  // Consume the input without changing the path.
   static constexpr next_state_type no_transition() noexcept
   {
     return next_state_type(0);
   }
 
+  // Continue with the next matching ancestor, if any.
   static constexpr next_state_type propagate() noexcept
   {
     return next_state_type(bubble);
@@ -231,6 +228,7 @@ private:
   }
 
 public:
+  // Activate the initial path. The root already exists and survives stop().
   static constexpr void start(state_type& p) noexcept
     requires valid_actions
   {
@@ -240,6 +238,7 @@ public:
     enter_at<typename tree::initial_leaf>(p, states::size);
   }
 
+  // Leave every active state, then destroy the descendants of the root.
   static constexpr void stop(state_type& p) noexcept
     requires valid_actions
   {
@@ -248,6 +247,7 @@ public:
     exit_path(p, 0, state_list{});
   }
 
+  // Dispatch from the active leaf up, then apply at most one transition.
   template<detail::input_type Input>
     requires valid_actions && (accepts<Input>(states{}, state_list{}))
   static constexpr void process(state_type& p, Input const& input) noexcept

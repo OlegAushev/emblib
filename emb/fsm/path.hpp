@@ -149,8 +149,9 @@ public:
 
   [[nodiscard]] constexpr auto& root(this auto& self) noexcept
   {
+    // Follow only live parent links. Check the phase once, at the root.
     if constexpr (detail::child<State>)
-      return self.parent().root();
+      return std::forward_like<decltype(self)>(self.up_.root());
     else {
       self.check();
       return self;
@@ -165,7 +166,7 @@ public:
     if constexpr (std::same_as<T, typename State::parent_state>)
       return self.parent();
     else
-      return self.parent().template ancestor<T>();
+      return std::forward_like<decltype(self)>(self.up_.template ancestor<T>());
   }
 
   template<detail::descendant<State> T>
@@ -286,6 +287,7 @@ public:
     return (is<T>() || ...);
   }
 
+  // Invoke the visitor on the active leaf and preserve its result category.
   template<typename Visitor>
   constexpr decltype(auto) visit(this auto& self, Visitor&& visitor)
   {
@@ -294,11 +296,15 @@ public:
     return visit_leaf(self, std::forward<Visitor>(visitor), leaves{});
   }
 
+  // Call the same visitor as an lvalue for each node, starting at the root.
   template<typename Visitor>
   constexpr void for_each_active(this auto& self, Visitor&& visitor)
   {
     self.visit([&](this auto const& walk, auto& s) -> void {
-      if constexpr (requires { s.parent(); }) walk(s.parent());
+      // visit already guards the entire traversal.
+      using S = typename std::remove_cvref_t<decltype(s)>::state_type;
+      if constexpr (detail::child<S>)
+        walk(std::forward_like<decltype(s)>(s.up_));
       std::invoke(visitor, s);
     });
   }

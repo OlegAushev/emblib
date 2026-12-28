@@ -1,5 +1,4 @@
 #include <emb/fsm/fsm.hpp>
-#include <emb/fsm/hfsm.hpp>
 
 #include <type_traits>
 #include <utility>
@@ -22,33 +21,29 @@ struct tick {
   constexpr tick() = default;
   tick(tick const&) = delete;
 };
+template<typename M>
+struct context;
+using machine = state_machine<struct root>;
 struct root {
-  static constexpr bool has_entry_action = false;
-  static constexpr bool has_exit_action = false;
+  using child_states = emb::typelist<struct leaf>;
+  using initial_state = leaf;
+  context<machine>& owner;
 };
 struct leaf {
+  using parent_state = root;
   int visits = 0;
+  constexpr void enter(this node<leaf>& self);
+  constexpr void leave(this node<leaf>& self);
+  constexpr transition<root> react(this node<leaf>& self, tick const&);
 };
-
-using flat = finite_state_machine<emb::typelist<leaf>>;
-using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
 
 template<typename M>
 struct context {
-  typename M::state_type path;
+  typename M::state_type path{*this};
   context* target = nullptr;
   operation inner{};
   int trigger = 1;
   int calls = 0;
-
-  friend constexpr auto& state_of(context& c)
-  {
-    return c.path;
-  }
-  friend constexpr auto const& state_of(context const& c)
-  {
-    return c.path;
-  }
 
   constexpr void invoke(operation op)
   {
@@ -58,13 +53,13 @@ struct context {
     };
     switch (op) {
     case operation::process:
-      M::process(*this, tick{});
+      M::process(path, tick{});
       break;
     case operation::start:
-      M::start(*this, leaf{});
+      M::start(path);
       break;
     case operation::stop:
-      M::stop(*this);
+      M::stop(path);
       break;
     case operation::visit:
       path.visit([this](leaf&) { callback(); });
@@ -95,21 +90,21 @@ struct context {
     // Only attempt one nested call. Without a guard it would finish normally.
     if (target && calls == trigger) target->invoke(inner);
   }
-
-  friend constexpr void enter(leaf&, context& c)
-  {
-    c.callback();
-  }
-  friend constexpr void leave(leaf&, context& c)
-  {
-    c.callback();
-  }
-  friend constexpr auto react(leaf&, tick const&, context& c)
-  {
-    c.callback();
-    return M::template transition_to<leaf>();
-  }
 };
+
+constexpr void leaf::enter(this node<leaf>& self)
+{
+  self.root().owner.callback();
+}
+constexpr void leaf::leave(this node<leaf>& self)
+{
+  self.root().owner.callback();
+}
+constexpr transition<root> leaf::react(this node<leaf>& self, tick const&)
+{
+  self.root().owner.callback();
+  return machine::transition_to<leaf>();
+}
 
 template<typename M, bool Active, operation Outer, operation Inner, int Trigger>
 constexpr bool run()
@@ -121,6 +116,9 @@ constexpr bool run()
   c.inner = Inner;
   c.trigger = Trigger;
   c.invoke(Outer);
+  // A missed guard must not be masked by the active-path destructor.
+  c.target = nullptr;
+  if (c.path.active()) M::stop(c.path);
   return true;
 }
 
@@ -171,7 +169,7 @@ constexpr bool execution()
   static_assert(guarded<M, for_each_active>()
                 && guarded<M, const_for_each_active>());
   static_assert(guarded<M, fold_active>() && guarded<M, const_fold_active>());
-  if constexpr (std::same_as<M, nested>) {
+  {
     // Check the leaf after the visitor has already returned from the root.
     static_assert(guarded<M, for_each_active, 2>()
                   && guarded<M, const_for_each_active, 2>());
@@ -187,11 +185,11 @@ constexpr bool execution()
   static_assert(std::is_same_v<decltype(visits), int&>);
   if (visits != 1) return false; // Incremented by enter.
   a.path.visit([](auto& s) {
-    static_assert(std::is_same_v<decltype(s), leaf&>);
+    static_assert(std::is_same_v<decltype(s), node<leaf>&>);
     ++s.visits;
   });
   auto& observed = std::as_const(a.path).visit([](auto& s) -> auto& {
-    static_assert(std::is_same_v<decltype(s), leaf const&>);
+    static_assert(std::is_same_v<decltype(s), node<leaf> const&>);
     return s.visits;
   });
   static_assert(std::is_same_v<decltype(observed), int const&>);
@@ -207,60 +205,16 @@ constexpr bool execution()
   return a.calls == 7 && b.calls == 5;
 }
 
-static_assert(execution<flat>());
-static_assert(execution<nested>());
+static_assert(execution<machine>());
 
-// A second, unrelated context uses the same machine and a different set of
-// handlers. The leaf and root must receive the very same input object.
-struct relay {
-  nested::state_type current;
-  context<nested> receiver;
-  tick const* seen = nullptr;
-  root const* parent = nullptr;
-
-  friend constexpr auto& state_of(relay& r)
-  {
-    return r.current;
-  }
-  friend constexpr auto const& state_of(relay const& r)
-  {
-    return r.current;
-  }
+template<typename M>
+concept can_abandon = requires {
+  typename std::bool_constant<[] {
+    context<M> c;
+    M::start(c.path);
+    return true;
+  }()>;
 };
-
-constexpr void enter(leaf&, relay&) {}
-constexpr void leave(leaf&, relay&) {}
-
-constexpr propagate_t react(leaf& s, tick const& input, relay& r)
-{
-  r.seen = &input;
-  r.parent = &state_of(r).parent(s);
-  return {};
-}
-void react(leaf&, tick&, relay&) = delete;
-void react(leaf&, tick&&, relay&) = delete;
-
-constexpr no_transition_t react(root& s, tick const& input, relay& r)
-{
-  if (r.seen != &input || r.parent != &s) return {};
-  if (!state_of(r.receiver).active()) nested::start(r.receiver);
-  nested::process(r.receiver, input);
-  r.seen = nullptr;
-  r.parent = nullptr;
-  return {};
-}
-
-constexpr bool forward_input()
-{
-  relay r;
-  nested::start(r);
-  tick input;
-  nested::process(r, input);
-  nested::process(r, tick{});
-  nested::stop(r.receiver);
-  nested::stop(r);
-  return r.receiver.calls == 8 && !r.seen;
-}
-static_assert(forward_input());
+static_assert(!can_abandon<machine>);
 
 } // namespace

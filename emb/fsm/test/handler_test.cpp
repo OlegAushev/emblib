@@ -1,170 +1,114 @@
-#include <emb/fsm/fsm.hpp>
-#include <emb/fsm/hfsm.hpp>
+#include <emb/fsm/state_machine.hpp>
 
 namespace {
 using namespace emb::fsm;
 
-struct bad_leaf {};
-struct bad_parent {};
-struct bad_common {};
-struct hidden_common {};
-struct hidden_parent {};
-struct start {};
-struct rvalue_only {};
-struct leaf {};
-struct root {};
-using flat = finite_state_machine<emb::typelist<leaf>>;
-using nested = hierarchical_state_machine<composite<root, initial<leaf>>>;
+struct fallback {};
+struct partial {};
+struct hidden {};
+struct bad {};
+struct wrong_reference {};
+struct converted {};
+struct mutable_only {};
+struct other {};
 
-template<typename Machine>
-struct context {
-  typename Machine::state_type path;
-  friend constexpr auto& state_of(context& c)
-  {
-    return c.path;
-  }
-  friend constexpr auto const& state_of(context const& c)
-  {
-    return c.path;
-  }
+using next = transition<struct root>;
+struct convertible {
+  operator next() const;
 };
 
-constexpr void enter(auto&, auto&) {}
-constexpr void leave(auto&, auto&) {}
-constexpr void react(leaf&, bad_leaf const&, auto&) {}
-constexpr no_transition_t react(root&, bad_leaf const&, auto&)
-{
-  return {};
-}
-constexpr no_transition_t react(bad_leaf const&, auto&)
-{
-  return {};
-}
-constexpr propagate_t react(leaf&, bad_parent const&, auto&)
-{
-  return {};
-}
-constexpr int react(root&, bad_parent const&, auto&)
-{
-  return 0;
-}
-constexpr no_transition_t react(bad_parent const&, auto&)
-{
-  return {};
-}
-constexpr propagate_t react(root&, bad_common const&, auto&)
-{
-  return {};
-}
-constexpr void react(bad_common const&, auto&) {}
-constexpr leaf react(leaf&, hidden_common const&, auto&)
-{
-  return {};
-}
-constexpr int react(hidden_common const&, auto&)
-{
-  return 1;
-}
-constexpr leaf react(leaf&, hidden_parent const&, auto&)
-{
-  return {};
-}
-constexpr void react(root&, hidden_parent const&, auto&) {}
-constexpr leaf react(start const&, auto&)
-{
-  return {};
-}
-constexpr no_transition_t react(rvalue_only&&, auto&)
-{
-  return {};
-}
-
-template<typename Machine, typename Input>
-concept processable = requires(context<Machine>& c, Input input) {
-  Machine::process(c, std::move(input));
+struct root {
+  using child_states = emb::typelist<struct group, struct idle>;
+  using initial_state = idle;
+  next react(fallback const&);
+  next react(bad const&);
+  next react(wrong_reference const&);
+  next react(converted const&);
+  next react(mutable_only&);
+};
+struct group {
+  using parent_state = root;
+  using child_states = emb::typelist<struct busy>;
+  using initial_state = busy;
+  void react(hidden const&);
+  next react(partial const&);
+  next react(this auto const&, fallback const&);
+};
+struct busy {
+  using parent_state = group;
+  next react(hidden const&);
+  void react(bad const&);
+  next& react(wrong_reference const&);
+  convertible react(converted const&);
+};
+struct idle {
+  using parent_state = root;
+  next react(hidden const&);
 };
 
-static_assert(!processable<flat, rvalue_only>
-              && !processable<nested, rvalue_only>);
-static_assert(!processable<flat, bad_leaf> && !processable<nested, bad_leaf>);
-static_assert(!processable<flat, bad_common>
-              && !processable<nested, bad_common>);
-static_assert(!processable<nested, bad_parent>);
-static_assert(!processable<flat, hidden_common>);
-static_assert(!processable<nested, hidden_parent>);
-template<typename M>
-concept transition_only = !requires { typename M::template reaction<int>; }
-                       && requires(context<M>& ctx) {
-                            { M::process(ctx, start{}) } -> std::same_as<void>;
-                          };
-static_assert(transition_only<flat> && transition_only<nested>);
+using machine = state_machine<root>;
+using storage = machine::state_type;
 
-namespace actions {
+template<typename Input, typename Path = storage>
+concept processable = requires(Path& p, Input const& input) {
+  machine::process<Input>(p, input);
+};
 
-struct idle {};
-struct entry_only : idle {
-  static constexpr bool has_entry_action = true;
-  static constexpr bool has_exit_action = false;
-};
-struct exit_only : idle {
-  static constexpr bool has_entry_action = false;
-};
-struct wrong_flag : idle {
-  static constexpr int has_exit_action = 0;
-};
-struct mutable_flag : idle {
-  static inline bool has_entry_action = true;
-};
-struct wrong_result : idle {};
-
-constexpr int enter(wrong_result&, auto&)
-{
-  return 0;
-}
+static_assert(handles_input<group, fallback> && !handles_input<busy, fallback>);
+static_assert(processable<fallback> && !processable<fallback, node<root>>);
+static_assert(!processable<partial> && !processable<other>);
+static_assert(handles_input<busy, hidden> && !handles_input<group, hidden>);
+static_assert(!processable<hidden> && !processable<bad>);
+static_assert(!processable<wrong_reference> && !processable<converted>);
+static_assert(!handles_input<busy, converted> && !handles_input<busy, bad>);
+static_assert(!handles_input<root, mutable_only> && !processable<mutable_only>);
+static_assert(!handles_input<root, fallback&>
+              && !handles_input<root, fallback&&>);
+static_assert(!processable<fallback&> && !processable<fallback&&>);
+static_assert(!processable<mutable_only&> && !processable<mutable_only&&>);
+static_assert(!handles_input<root, void> && !handles_input<other, fallback>);
+static_assert(noexcept(machine::start(std::declval<storage&>())));
+static_assert(noexcept(machine::process(std::declval<storage&>(), fallback{})));
+static_assert(noexcept(machine::stop(std::declval<storage&>())));
+static_assert(noexcept(machine::transition_to<group>()));
+static_assert(noexcept(machine::propagate())
+              && noexcept(machine::no_transition()));
 
 template<typename State>
-using fsm = finite_state_machine<emb::typelist<State>>;
-
-template<typename State, bool Entry, bool Exit, bool ConstAccess = true>
 struct owner {
-  typename fsm<State>::state_type path;
-  friend constexpr auto& state_of(owner& c)
-  {
-    return c.path;
-  }
-  friend constexpr auto const& state_of(owner const& c)
-    requires ConstAccess
-  {
-    return c.path;
-  }
-  friend constexpr void enter(State&, owner&)
-    requires Entry
-  {
-  }
-  friend constexpr void leave(State&, owner&)
-    requires Exit
-  {
-  }
+  using child_states = emb::typelist<State>;
+  using initial_state = State;
 };
-
-template<typename State, bool Entry, bool Exit, bool ConstAccess = true>
-concept startable = requires(owner<State, Entry, Exit, ConstAccess>& ctx) {
-  fsm<State>::start(ctx, State{});
+struct neither {
+  using parent_state = owner<neither>;
 };
-
-static_assert(startable<idle, true, true>);
-static_assert(!startable<idle, true, true, false>);
-static_assert(!startable<idle, false, true>);
-static_assert(!startable<idle, true, false>);
-static_assert(startable<entry_only, true, false>);
-static_assert(!startable<entry_only, false, false>);
-static_assert(!startable<entry_only, true, true>);
-static_assert(startable<exit_only, false, true>);
-static_assert(!startable<exit_only, false, false>);
-static_assert(!startable<exit_only, true, true>);
-static_assert(!startable<wrong_flag, true, false>);
-static_assert(!startable<mutable_flag, true, true>);
-static_assert(!startable<wrong_result, false, true>);
-
-} // namespace actions
+struct entry {
+  using parent_state = owner<entry>;
+  void enter(this node<entry> const&);
+};
+struct exit_only {
+  using parent_state = owner<exit_only>;
+  void leave(this auto&);
+};
+struct both {
+  using parent_state = owner<both>;
+  void enter();
+  void leave() const;
+};
+struct bad_entry {
+  using parent_state = owner<bad_entry>;
+  bool enter();
+};
+struct bad_exit {
+  using parent_state = owner<bad_exit>;
+  int leave(this auto const&);
+};
+template<typename S>
+concept startable =
+    requires(path<owner<S>>& p) { state_machine<owner<S>>::start(p); };
+static_assert(startable<neither>
+              && startable<entry>
+              && startable<exit_only>
+              && startable<both>);
+static_assert(!startable<bad_entry> && !startable<bad_exit>);
 } // namespace

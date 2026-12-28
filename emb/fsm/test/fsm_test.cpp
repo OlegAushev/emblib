@@ -1,253 +1,103 @@
 #include <emb/fsm/fsm.hpp>
 
-#include <concepts>
-#include <utility>
-
 namespace {
 
-struct open {};
-struct reopen {
+using machine = emb::fsm::state_machine<struct door>;
+using next = emb::fsm::transition<door>;
+struct open {
   int width;
 };
 struct close {};
 struct tick {};
-struct destroy {};
-struct unknown {};
+struct ignore {};
 
-enum class position {
-  open,
-  closed,
-  destroyed
+struct door {
+  using child_states = emb::typelist<struct opened, struct closed>;
+  using initial_state = closed;
+  int width;
+  int ticks = 0;
+  int exits = 0;
+  constexpr explicit door(int initial) : width(initial) {}
+  door(door&&) = delete;
+  constexpr next react(open const&);
+  constexpr next react(close const&);
+  constexpr next react(tick const&);
+  constexpr next react(ignore const&);
 };
 struct opened {
-  static constexpr auto id = position::open;
-  int const width = 1;
+  using parent_state = door;
+  int width;
   int count = 0;
+  constexpr void enter(this auto& self)
+  {
+    self.width = self.parent().width;
+  }
+  constexpr void leave(this auto& self)
+  {
+    ++self.root().exits;
+  }
+  constexpr next react(tick const&);
+  constexpr next react(this auto const& self, ignore const&);
 };
 struct closed {
-  static constexpr auto id = position::closed;
-};
-struct destroyed {
-  static constexpr auto id = position::destroyed;
-  static constexpr bool has_entry_action = false;
-  static constexpr bool has_exit_action = false;
+  using parent_state = door;
+  constexpr next react(close const&);
 };
 
-using fsm =
-    emb::fsm::finite_state_machine<emb::typelist<opened, closed, destroyed>>;
-using result = fsm::next_state_type;
-using storage = fsm::state_type;
-
-struct context {
-  int open_entries = 0;
-  int open_exits = 0;
-  int last_width = 0;
-  int closed_entries = 0;
-  int closed_exits = 0;
-  int ticks = 0;
-private:
-  storage path;
-  friend constexpr storage& state_of(context& c)
-  {
-    return c.path;
-  }
-  friend constexpr storage const& state_of(context const& c)
-  {
-    return c.path;
-  }
-};
-
-constexpr void enter(opened&, context& c)
+constexpr next door::react(open const& cmd)
 {
-  ++c.open_entries;
+  width = cmd.width;
+  return machine::transition_to<opened>();
 }
-constexpr void leave(opened& s, context& c)
+constexpr next door::react(close const&)
 {
-  c.last_width = s.width;
-  ++c.open_exits;
+  return machine::transition_to<closed>();
 }
-constexpr void enter(closed&, context& c)
+constexpr next door::react(tick const&)
 {
-  ++c.closed_entries;
+  ++ticks;
+  return machine::propagate(); // End of the path.
 }
-constexpr void leave(closed&, context& c)
+constexpr next door::react(ignore const&)
 {
-  ++c.closed_exits;
+  return machine::propagate();
+}
+constexpr next closed::react(close const&)
+{
+  return machine::no_transition();
+}
+constexpr next opened::react(tick const&)
+{
+  ++count;
+  return machine::propagate();
+}
+constexpr next opened::react(this auto const& self, ignore const&)
+{
+  return self.count ? machine::no_transition() : machine::propagate();
 }
 
-constexpr result react(opened& s, open const&, context&)
-{
-  ++s.count;
-  return {};
-}
-constexpr auto react(opened&, close const&, context const&)
-{
-  return fsm::transition_to<closed>();
-}
-constexpr auto react(closed&, open const&, context const&)
-{
-  return opened{};
-}
-constexpr result react(closed&, close const&, context const&)
-{
-  return {};
-}
-constexpr result react(destroyed&, open const&, context const&)
-{
-  return {};
-}
-constexpr result react(destroyed&, close const&, context const&)
-{
-  return {};
-}
-constexpr result react(destroyed&, tick const&, context const&)
-{
-  return {};
-}
-constexpr auto react(tick const&, context& c)
-{
-  ++c.ticks;
-  return fsm::no_transition();
-}
-constexpr auto react(destroy const&, context const&)
-{
-  return destroyed{};
-}
-constexpr auto react(reopen const& e, context const&)
-{
-  return fsm::transition_to<opened>(e.width);
-}
-
-template<typename... S>
-concept query = requires(storage const& s) { s.is_any_of<S...>(); };
-template<typename S>
-concept single = requires(storage const& s) {
-  s.is<S>();
-  s.get<S>();
-  s.get_if<S>();
-};
-template<typename Input>
-concept processable =
-    requires(context& c, Input const& input) { fsm::process(c, input); };
-template<typename S>
-concept with_width = requires { fsm::transition_to<S>(3); };
-
-static_assert(!std::is_default_constructible_v<fsm>);
-static_assert(!std::is_copy_constructible_v<storage>);
-static_assert(!std::is_move_constructible_v<storage>);
-static_assert(!std::is_copy_assignable_v<storage>);
-static_assert(!std::is_move_assignable_v<storage>);
-static_assert(!std::is_assignable_v<storage&, opened>);
-static_assert(single<opened> && !single<unknown>);
-static_assert(query<opened, closed, destroyed> && !query<opened>);
-static_assert(!query<>
-              && !query<opened, unknown>
-              && !query<opened, closed, opened>);
-static_assert(!processable<unknown>);
-static_assert(with_width<opened> && !with_width<closed>);
-static_assert(
-    std::same_as<decltype(std::declval<storage const&>().get<opened>()),
-                 opened const&>);
-
-constexpr bool transitions()
-{
-  context c;
-  auto& path = state_of(c);
-  if (path.active()
-      || path.get_if<closed>()
-      || path.is_any_of<opened, closed>())
-    return false;
-  fsm::start(c, closed{});
-  if (!path.is<closed>() || c.closed_entries != 1) return false;
-  fsm::process(c, tick{});
-  fsm::process(c, open{});
-  if (!path.is_any_of<opened, destroyed>()
-      || !path.is<opened>()
-      || c.closed_exits != 1
-      || c.open_entries != 1)
-    return false;
-  fsm::process(c, open{});
-  fsm::process(c, tick{});
-  if (path.get<opened>().count != 1
-      || c.open_entries != 1
-      || c.open_exits != 0
-      || c.ticks != 2)
-    return false;
-  fsm::process(c, close{});
-  fsm::process(c, close{});
-  if (c.open_exits != 1 || c.closed_entries != 2 || c.closed_exits != 1)
-    return false;
-  fsm::process(c, open{});
-  fsm::process(c, destroy{});
-  fsm::process(c, tick{}); // The read-only state handler wins.
-  if (c.ticks != 2 || c.open_exits != 2 || !path.is<destroyed>()) return false;
-  fsm::stop(c);
-  return !path.active() && !path.get_if<destroyed>();
-}
-
-constexpr bool self_transition()
-{
-  context c;
-  auto& path = state_of(c);
-  fsm::start<opened>(c, 2);
-  fsm::process(c, open{});
-  fsm::process(c, reopen{3});
-  if (c.last_width != 2 || path.get<opened>().count != 0) return false;
-  fsm::process(c, reopen{path.get<opened>().width});
-  auto const id = path.visit([](auto const& s) { return s.id; });
-  if (id != position::open
-      || path.get_if<opened>()->width != 3
-      || c.last_width != 3
-      || c.open_exits != 2
-      || c.open_entries != 3)
-    return false;
-  fsm::stop(c);
-  return c.open_exits == 3;
-}
-
-static_assert(transitions());
-static_assert(self_transition());
-
-constexpr bool active_leaf()
-{
-  context c;
-  fsm::start(c, opened{});
-  auto& path = state_of(c);
-  int calls = 0;
-  path.for_each_active([&](auto& s) {
-    ++calls;
-    if constexpr (std::same_as<decltype(s), opened&>) ++s.count;
-  });
-  if (calls != 1 || path.get<opened>().count != 1) return false;
-  fsm::process(c, close{});
-  std::as_const(path).for_each_active([&](auto& s) {
-    if constexpr (std::same_as<decltype(s), closed const&>) ++calls;
-  });
-  fsm::stop(c);
-  return calls == 2;
-}
-
-static_assert(active_leaf());
-
-constexpr bool fold_leaf()
-{
-  context c;
-  fsm::start(c, opened{});
-  auto& path = state_of(c);
-  auto count = path.fold_active(7, [](int n, auto& s) {
-    if constexpr (std::same_as<decltype(s), opened&>) ++s.count;
-    return n + 1;
-  });
-  if (count != 8 || path.get<opened>().count != 1) return false;
-  fsm::process(c, close{});
-  auto matches = std::as_const(path).fold_active(0, [](int, auto& s) {
-    return std::same_as<decltype(s), closed const&>;
-  });
-  static_assert(std::same_as<decltype(matches), int>);
-  fsm::stop(c);
-  return matches == 1;
-}
-
-static_assert(fold_leaf());
-
+using path = machine::state_type;
+static_assert(machine::is_flat && machine::depth == 1);
+static_assert(!std::default_initializable<machine>);
+static_assert(!std::is_assignable_v<path&, path&&>);
+static_assert(std::same_as<machine::state_list, emb::typelist<opened, closed>>);
+static_assert([] {
+  path p{3};
+  machine::start(p);
+  if (!p.is<closed>() || p.root().width != 3) return false;
+  machine::process(p, close{});
+  machine::process(p, tick{});
+  machine::process(p, open{42});
+  auto& s = p.get<opened>();
+  if (s.width != 42 || &s.parent() != &p.root()) return false;
+  machine::process(p, tick{});
+  machine::process(p, ignore{});
+  if (s.count != 1 || p.root().ticks != 2) return false;
+  machine::process(p, open{7});
+  if (p.get<opened>().count || p.get<opened>().width != 7) return false;
+  machine::process(p, close{});
+  bool ok = p.root().exits == 2 && p.is<closed>();
+  machine::stop(p);
+  return ok && !p.active() && !p.root().is<closed>();
+}());
 } // namespace
