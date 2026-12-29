@@ -1,6 +1,8 @@
 #pragma once
 
+#include <concepts>
 #include <cstdint>
+#include <type_traits>
 
 namespace emb::signal {
 
@@ -42,5 +44,17 @@ constexpr level to_level(state s, polarity p)
   bool const high = (s == state::active) == (p == polarity::active_high);
   return high ? level::high : level::low;
 }
+
+// A digital input can be read through a const reference.
+template<typename T>
+concept input = requires(std::remove_reference_t<T> const& t) {
+  { t.read() } -> std::same_as<state>;
+};
+
+// A digital output accepts a logical state. It need not support readback.
+template<typename T>
+concept output = requires(T& t) {
+  { t.set(state::active) } -> std::same_as<void>;
+};
 
 } // namespace emb::signal

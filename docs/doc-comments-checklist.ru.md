@@ -203,6 +203,7 @@ emblib не попал. Такие файлы помечены «песочни�
 - [x] `emb/signal/digital.hpp`
   - [x] `level`, `polarity`, `state`
   - [x] `operator!`, `to_state`, `to_level`
+  - [x] `input`, `output`
 - [x] `emb/signal/path.hpp`
   - [x] `detail::path_forward`, `detail::path_inverse`
   - [x] `path`
