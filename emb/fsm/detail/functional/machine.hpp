@@ -22,6 +22,8 @@ class machine;
 template<typename... States>
 class machine<typelist<States...>> {
   static_assert(sizeof...(States) > 0, "at least one state is required");
+  static_assert(duplicate_free_typelist<typelist<States...>>,
+                "state types must be unique");
 public:
   machine() = delete;
   using state_list = typelist<States...>;
