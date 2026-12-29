@@ -200,6 +200,9 @@ emblib не попал. Такие файлы помечены «песочни�
   - [x] `affine`
 - [x] `emb/signal/bind.hpp`
   - [x] `bind`
+- [x] `emb/signal/digital.hpp`
+  - [x] `level`, `polarity`, `state`
+  - [x] `operator!`, `to_state`, `to_level`
 - [x] `emb/signal/path.hpp`
   - [x] `detail::path_forward`, `detail::path_inverse`
   - [x] `path`
