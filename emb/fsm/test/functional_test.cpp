@@ -99,6 +99,36 @@ constexpr bool countdown()
 }
 static_assert(countdown());
 
+constexpr idle react(idle s)
+{
+  return s;
+}
+constexpr flat::result<void> react(running s)
+{
+  return react(std::move(s), sample{}).state;
+}
+
+constexpr flat::result<bool> react(auto s, sample const& input, int threshold)
+{
+  auto [next, remaining] = react(std::move(s), input);
+  return {std::move(next), remaining > threshold};
+}
+void react(auto, sample&, int) = delete;
+void react(auto, sample const&, int&) = delete;
+
+static_assert([] {
+  auto s = flat::step(running{4});
+  if (s.get<running>().remaining != 3) return false;
+  sample input;
+  int threshold = 1;
+  auto [next, above] = flat::step(s, input, threshold);
+  if (!above || next.get<running>().remaining != 2) return false;
+  auto last = flat::step(next, input, 1);
+  return !last.output
+      && flat::step(last.state).is<idle>()
+      && flat::step(idle{}).is<idle>();
+}());
+
 // The non-template overload wins for running. Both return a move-only output.
 struct receipt {
   int const value;
@@ -141,11 +171,11 @@ constexpr idle react(running const&, mixed const&)
 {
   return {};
 }
-constexpr flat::result<int> react(idle s, mismatch const&)
+constexpr flat::result<int> react(idle s, mismatch const&, auto const&...)
 {
   return {s, 0};
 }
-constexpr flat::result<long> react(running s, mismatch const&)
+constexpr flat::result<long> react(running s, mismatch const&, auto const&...)
 {
   return {s, 0};
 }
@@ -171,13 +201,19 @@ constexpr idle react(auto const&, mutable_input&)
   return {};
 }
 
-template<typename M, typename Input, typename State = typename M::state_type>
-concept can_step = requires(State&& s, Input const& input) {
-  M::step(std::forward<State>(s), input);
+template<typename M, typename State, typename... Inputs>
+concept can_step_from = requires(State&& s, Inputs const&... inputs) {
+  M::step(std::forward<State>(s), inputs...);
 };
+
+template<typename M, typename... Inputs>
+concept can_step = can_step_from<M, typename M::state_type, Inputs...>;
 
 static_assert(!can_step<flat, mixed>);
 static_assert(!can_step<flat, mismatch>);
+static_assert(!can_step<flat, mismatch, sample>);
+static_assert(!can_step<flat, run, sample>);
+static_assert(!can_step<flat, int, sample>);
 static_assert(!can_step<flat, unary_only>);
 static_assert(!can_step<flat, partial>);
 static_assert(!can_step<flat, mutable_state>);
@@ -247,7 +283,8 @@ static_assert(!starts_by_default<movable>);
 static_assert(!std::is_copy_constructible_v<movable::state_type>);
 static_assert(!std::is_move_assignable_v<movable::state_type>);
 static_assert(!std::convertible_to<token&, movable::state_type>);
-static_assert(!can_step<movable, change, movable::state_type&>);
+static_assert(!can_step<movable>); // Only idle has a unary reaction.
+static_assert(!can_step_from<movable, movable::state_type&, change>);
 static_assert(can_step<movable, change>);
 static_assert([] {
   auto a = movable::initial<token>(5);

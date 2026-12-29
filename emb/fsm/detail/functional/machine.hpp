@@ -63,20 +63,24 @@ private:
     static constexpr bool valid = true;
   };
 
-  template<typename State, typename Input>
-  using handler = handler_traits<decltype(
-      react(std::declval<State>(), std::declval<Input const&>()))>;
+  template<typename State, typename... Inputs>
+  using handler =
+      handler_traits<decltype(react(std::declval<State>(),
+                                    std::declval<Inputs const&>()...))>;
 
 public:
-  template<typename Input>
-    requires(handler<States, Input>::valid && ...)
-          && all_same<typename handler<States, Input>::output_type...>
-  [[nodiscard]] static constexpr auto step(state_type state, Input const& input)
+  template<typename... Inputs>
+    requires(handler<States, Inputs...>::valid && ...)
+         && all_same<typename handler<States, Inputs...>::output_type...>
+  [[nodiscard]] static constexpr auto step(state_type state,
+                                           Inputs const&... inputs)
   {
     using first = typelist_element_t<0, state_list>;
-    using Output = typename handler<first, Input>::output_type;
+    using Output = typename handler<first, Inputs...>::output_type;
     return std::visit(
-        [&](auto& s) -> result<Output> { return react(std::move(s), input); },
+        [&](auto& s) -> result<Output> {
+          return react(std::move(s), inputs...);
+        },
         state.state_);
   }
 };

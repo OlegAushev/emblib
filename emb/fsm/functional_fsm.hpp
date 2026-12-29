@@ -7,9 +7,10 @@
 
 namespace emb::fsm {
 
-// initial<State>(args...) constructs a state value. step(state, input) takes
-// it by value and calls react(std::move(s), input) for the active state s.
-// The call must be valid for every state with the same output type.
+// initial<State>(args...) constructs a state value. step(state, inputs...) takes
+// the state by value and zero or more inputs by const reference. It calls
+// react(std::move(s), inputs...) once for the active state s. The call must
+// be valid for every state with the same output type.
 // result<void> is the next state. For non-void T, result<T> contains the
 // next state and the output in its state and output members.
 template<typelist_specialization StateList>
