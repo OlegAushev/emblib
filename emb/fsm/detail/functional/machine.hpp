@@ -3,6 +3,7 @@
 #if __cplusplus >= 202300
 
 #include <emb/fsm/detail/functional/storage.hpp>
+#include <emb/meta/all_same.hpp>
 
 #include <concepts>
 #include <type_traits>
@@ -60,50 +61,20 @@ private:
     static constexpr bool valid = true;
   };
 
-  template<typename Input>
-  struct handlers {
-    // With no matching handler, invoke returns void and accepts() rejects it.
-    template<typename State>
-    static constexpr decltype(auto) invoke(State&& state, Input const& input)
-    {
-      if constexpr (requires { react(std::move(state), input); })
-        return react(std::move(state), input);
-      else if constexpr (requires { react(input); })
-        return react(input);
-    }
-
-    template<typename State>
-    using result_t =
-        decltype(invoke(std::declval<State>(), std::declval<Input const&>()));
-    using first = typelist_element_t<0, state_list>;
-    using output_type = typename handler_traits<result_t<first>>::output_type;
-
-    template<typename R>
-    static constexpr bool valid =
-        handler_traits<R>::valid
-        && std::same_as<output_type, typename handler_traits<R>::output_type>;
-
-    static consteval bool accepts()
-    {
-      // Check the common handler even if every state has its own overload.
-      if constexpr (requires(Input const& input) { react(input); }) {
-        using common = decltype(react(std::declval<Input const&>()));
-        if constexpr (!valid<common>) return false;
-      }
-      return (valid<result_t<States>> && ...);
-    }
-  };
+  template<typename State, typename Input>
+  using handler = handler_traits<decltype(
+      react(std::declval<State>(), std::declval<Input const&>()))>;
 
 public:
   template<typename Input>
-    requires(handlers<Input>::accepts())
+    requires(handler<States, Input>::valid && ...)
+          && all_same<typename handler<States, Input>::output_type...>
   [[nodiscard]] static constexpr auto step(state_type state, Input const& input)
   {
-    using Output = typename handlers<Input>::output_type;
+    using first = typelist_element_t<0, state_list>;
+    using Output = typename handler<first, Input>::output_type;
     return std::visit(
-        [&](auto& s) -> result<Output> {
-          return handlers<Input>::invoke(std::move(s), input);
-        },
+        [&](auto& s) -> result<Output> { return react(std::move(s), input); },
         state.state_);
   }
 };

@@ -43,9 +43,15 @@ struct sample {
   sample(sample const&) = delete;
 };
 
-constexpr flat::result<void> react(run const& input)
+constexpr flat::result<void> react(auto const&, run const& input)
 {
   return running{input.ticks};
+}
+
+// Neither state selects this template, so its result may differ.
+constexpr idle react(auto const&, sample const&)
+{
+  return {};
 }
 constexpr flat::result<int> react(idle s, sample const&)
 {
@@ -93,7 +99,7 @@ constexpr bool countdown()
 }
 static_assert(countdown());
 
-// Prefer the state-specific handler. Both handlers return a move-only output.
+// The non-template overload wins for running. Both return a move-only output.
 struct receipt {
   int const value;
   constexpr explicit receipt(int n) : value(n) {}
@@ -104,7 +110,7 @@ struct request {
   int ticks;
 };
 
-constexpr reply react(request const& in)
+constexpr reply react(emb::listed_in<states> auto const&, request const& in)
 {
   return {running{in.ticks}, receipt{0}};
 }
@@ -122,12 +128,12 @@ static_assert([] {
 
 struct mixed {};
 struct mismatch {};
-struct hidden_common {};
+struct unary_only {};
 struct partial {};
 struct mutable_state {};
 struct mutable_input {};
 
-constexpr flat::result<int> react(idle s, mixed const&)
+constexpr flat::result<int> react(auto s, mixed const&)
 {
   return {s, 0};
 }
@@ -143,15 +149,12 @@ constexpr flat::result<long> react(running s, mismatch const&)
 {
   return {s, 0};
 }
-constexpr idle react(auto const&, hidden_common const&)
+constexpr idle react(unary_only const&)
 {
   return {};
 }
-constexpr flat::result<int> react(hidden_common const&)
-{
-  return {idle{}, 0};
-}
-constexpr idle react(idle const&, partial const&)
+constexpr idle react(emb::listed_in<emb::typelist<idle>> auto const&,
+                     partial const&)
 {
   return {};
 }
@@ -163,7 +166,7 @@ constexpr idle react(idle const&, mutable_state const&)
 {
   return {};
 }
-constexpr idle react(mutable_input&)
+constexpr idle react(auto const&, mutable_input&)
 {
   return {};
 }
@@ -175,7 +178,7 @@ concept can_step = requires(State&& s, Input const& input) {
 
 static_assert(!can_step<flat, mixed>);
 static_assert(!can_step<flat, mismatch>);
-static_assert(!can_step<flat, hidden_common>);
+static_assert(!can_step<flat, unary_only>);
 static_assert(!can_step<flat, partial>);
 static_assert(!can_step<flat, mutable_state>);
 static_assert(!can_step<flat, mutable_input>);
@@ -254,6 +257,27 @@ static_assert([] {
   auto [next, output] = movable::step(std::move(c), inspect{});
   if (next.get<token>().value != 8 || output.value != 8) return false;
   return movable::step(idle{}, change{1}).is<idle>();
+}());
+
+// Both machines handle the same event. Its unary overload is unrelated.
+namespace events {
+struct stop {};
+constexpr int react(stop const&) { return 0; }
+} // namespace events
+
+constexpr auto react(auto s, events::stop const&)
+{
+  return s;
+}
+constexpr idle react(running const&, events::stop const&)
+{
+  return {};
+}
+
+static_assert(flat::step(running{3}, events::stop{}).is<idle>());
+static_assert([] {
+  auto kept = movable::step(token{5}, events::stop{});
+  return kept.get<token>().value == 5;
 }());
 
 } // namespace
