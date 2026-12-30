@@ -63,10 +63,13 @@ concept pipes_into = requires(T t, P p) { t | p; };
 static_assert(emb::pipe::some_pipeable<twice>);
 static_assert(!emb::pipe::some_pipeable<plain>);
 
-static_assert(pipes_into<float, twice>);
-static_assert(pipes_into<float, decltype(fn(plain{}))>);
-
-// nothing is pipeable by accident, and `|` still means what it always meant
+static_assert(pipes_into<twice, decltype(fn(plain{}))>);
+static_assert(!pipes_into<float, twice>);
+static_assert(!pipes_into<float, decltype(fn(plain{}))>);
+static_assert(!pipes_into<twice, plain>);
+static_assert(!pipes_into<plain, twice>);
+static_assert(!pipes_into<plain, decltype(tap([](auto const&) {}))>);
+static_assert(!pipes_into<char const*, twice>);
 static_assert(!pipes_into<float, plain>);
 static_assert((1 | 2) == 3);
 
@@ -75,6 +78,13 @@ static_assert((1 | 2) == 3);
 static_assert(emb::pipe::pipeable_for<to_int, float>);
 static_assert(!emb::pipe::pipeable_for<to_int, char const*>);
 static_assert(std::is_same_v<emb::pipe::output_t<to_int, float>, int>);
+
+struct mutable_step : emb::pipe::pipeable<mutable_step> {
+  int operator()(int);
+};
+
+static_assert(!emb::pipe::pipeable_for<mutable_step&, int>);
+static_assert(!std::invocable<decltype(mutable_step{} | twice{}), int>);
 
 // ---- composition -----------------------------------------------------------
 
@@ -89,20 +99,28 @@ static_assert(std::is_same_v<decltype((twice{} | add_one{}) | to_int{}),
 // carry: the distinct pipeable<Self> bases let the empty steps overlap
 static_assert(sizeof(twice{} | add_one{} | to_int{}) == 1);
 
+// A bad input, an incompatible intermediate result and a void intermediate
+// all fail at the call boundary, including in a requires expression.
+constexpr auto text = fn([](float) { return "text"; });
+constexpr auto sink = fn([](float) {});
+static_assert(!std::invocable<decltype(twice{} | add_one{}), char const*>);
+static_assert(!std::invocable<decltype(twice{} | text | add_one{}), float>);
+static_assert(!std::invocable<decltype(sink | twice{}), float>);
+static_assert(std::invocable<decltype(twice{} | sink), float>);
+
 constexpr bool test_composition()
 {
-  assert((3.f | twice{}) == 6.f);
-  assert((3.f | (twice{} | add_one{})) == 7.f);
+  assert(twice{}(3.f) == 6.f);
+  assert((twice{} | add_one{})(3.f) == 7.f);
 
   // composition is associative and the order is left to right
-  assert((3.f | (twice{} | add_one{} | to_int{})) == 7);
-  assert((3.f | (add_one{} | twice{} | to_int{})) == 8);
+  assert((twice{} | add_one{} | to_int{})(3.f) == 7);
+  assert((add_one{} | twice{} | to_int{})(3.f) == 8);
 
   // a pipeline is a value: name it once, apply it twice
   [[maybe_unused]] constexpr auto pipeline = twice{} | add_one{};
   assert(pipeline(1.f) == 3.f);
-  assert((1.f | pipeline) == 3.f);
-  assert((10.f | pipeline) == 21.f);
+  assert(pipeline(10.f) == 21.f);
 
   return true;
 }
@@ -111,12 +129,12 @@ constexpr bool test_composition()
 
 constexpr bool test_fn()
 {
-  assert((1.f | fn(plain{})) == 101.f);
-  assert((1.f | fn([](float x) { return x * 3.f; })) == 3.f);
-  assert((1.f | (twice{} | fn(plain{}))) == 102.f);
+  assert(fn(plain{})(1.f) == 101.f);
+  assert(fn([](float x) { return x * 3.f; })(1.f) == 3.f);
+  assert((twice{} | fn(plain{}))(1.f) == 102.f);
 
   // a step may change the type the chain carries
-  assert((2.5f | fn([](float x) { return static_cast<int>(x) * 2; })) == 4);
+  assert(fn([](float x) { return static_cast<int>(x) * 2; })(2.5f) == 4);
 
   return true;
 }
@@ -128,11 +146,10 @@ constexpr bool test_store_and_tap()
   [[maybe_unused]] float seen = 0.f;
   [[maybe_unused]] float kept = 0.f;
 
-  [[maybe_unused]] float const out = 3.f
-                                   | twice{}
-                                   | store(kept)
-                                   | tap([&](float x) { seen = x + 1.f; })
-                                   | add_one{};
+  auto const pipeline =
+      twice{} | store(kept) | tap([&](float x) { seen = x + 1.f; }) | add_one{};
+  assert(kept == 0.f && seen == 0.f);
+  [[maybe_unused]] float const out = pipeline(3.f);
 
   assert(out == 7.f);
   assert(kept == 6.f); // what passed, unchanged
@@ -140,7 +157,7 @@ constexpr bool test_store_and_tap()
 
   // store writes wherever the value is assignable, not only to its own type
   [[maybe_unused]] double wide = 0.;
-  assert((2.f | store(wide)) == 2.f);
+  assert(store(wide)(2.f) == 2.f);
   assert(wide == 2.);
 
   return true;
@@ -160,7 +177,7 @@ constexpr bool test_with()
     float k = 2.f;
     [[maybe_unused]] auto const step = with(scale, k);
     k = 10.f;
-    assert((3.f | step) == 6.f);
+    assert(step(3.f) == 6.f);
   }
 
   // std::ref: the argument is read at the moment the step runs
@@ -168,14 +185,13 @@ constexpr bool test_with()
     float k = 2.f;
     [[maybe_unused]] auto const step = with(scale, std::ref(k));
     k = 10.f;
-    assert((3.f | step) == 30.f);
+    assert(step(3.f) == 30.f);
   }
 
   // more than one bound argument, in the order written
-  assert(
-      (1.f
-       | with([](float x, float a, float b) { return (x + a) * b; }, 2.f, 10.f))
-      == 30.f);
+  [[maybe_unused]] auto const step =
+      with([](float x, float a, float b) { return (x + a) * b; }, 2.f, 10.f);
+  assert(step(1.f) == 30.f);
 
   return true;
 }
@@ -202,15 +218,15 @@ constexpr bool test_defer()
     [[maybe_unused]] auto const early = offset{k};
     [[maybe_unused]] auto const late = defer([&] { return offset{k}; });
     k = 10.f;
-    assert((1.f | early) == 3.f);
-    assert((1.f | late) == 11.f);
+    assert(early(1.f) == 3.f);
+    assert(late(1.f) == 11.f);
   }
 
   // in a chain: the step sees what an earlier step stored
   {
     [[maybe_unused]] float m = 0.f;
     [[maybe_unused]] float const out =
-        3.f | twice{} | store(m) | defer([&] { return offset{m}; });
+        (twice{} | store(m) | defer([&] { return offset{m}; }))(3.f);
     assert(m == 6.f);
     assert(out == 12.f);
   }
@@ -222,14 +238,14 @@ constexpr bool test_defer()
       ++made;
       return twice{};
     });
-    assert((1.f | step) == 2.f);
-    assert((2.f | step) == 4.f);
+    assert(step(1.f) == 2.f);
+    assert(step(2.f) == 4.f);
     assert(made == 2);
   }
 
   // what the factory makes may be a pipeline, and the result composes
-  assert((1.f | defer([] { return twice{} | add_one{}; })) == 3.f);
-  assert((1.f | (add_one{} | defer([] { return twice{}; }) | to_int{})) == 4);
+  assert(defer([] { return twice{} | add_one{}; })(1.f) == 3.f);
+  assert((add_one{} | defer([] { return twice{}; }) | to_int{})(1.f) == 4);
 
   return true;
 }
