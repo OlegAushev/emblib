@@ -96,6 +96,18 @@ constexpr bool test_units_conversion()
 
 static_assert(test_units_conversion());
 
+constexpr auto r = emb::units::ohm_f32{4.f};
+constexpr auto g = 1 / r;
+constexpr auto i = emb::units::amp_f32{2.f};
+constexpr auto u = emb::units::volt_f32{8.f};
+static_assert(g == emb::units::siemens_f32{0.25f});
+static_assert(1 / g == r);
+static_assert(1 / emb::units::ohm<double>{2.}
+              == emb::units::siemens<double>{0.5});
+static_assert(i * r == u && r * i == u);
+static_assert(u * g == i && g * u == i);
+static_assert(u / r == i && i / g == u);
+
 // A quantity is a structural type, so it can be a template argument.
 template<auto v>
 constexpr auto template_argument = v;
@@ -124,6 +136,8 @@ static_assert(emb::unit_symbol_of<emb::units::liter_per_minute_f32>()
 static_assert(emb::unit_symbol_of<emb::units::amp_f32>() == text{"A", "А"});
 static_assert(emb::unit_symbol_of<emb::units::volt_f32>() == text{"V", "В"});
 static_assert(emb::unit_symbol_of<emb::units::ohm_f32>() == text{"Ω", "Ом"});
+static_assert(emb::unit_symbol_of<emb::units::siemens_f32>()
+              == text{"S", "См"});
 static_assert(emb::unit_symbol_of<emb::units::erad_f32>()
               == text{"rad(el)", "рад(эл)"});
 static_assert(emb::unit_symbol_of<emb::units::edeg_f32>()
