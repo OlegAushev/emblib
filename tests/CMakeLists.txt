@@ -11,6 +11,10 @@ file(GLOB fsm_tests CONFIGURE_DEPENDS ../emb/fsm/test/*.cpp)
 add_library(fsm_static OBJECT ${fsm_tests})
 target_include_directories(fsm_static PRIVATE ..)
 
+file(GLOB signal_tests CONFIGURE_DEPENDS ../emb/experimental/signal/test/*.cpp)
+add_library(signal_static OBJECT ../emb/test/pipe_test.cpp ${signal_tests})
+target_include_directories(signal_static PRIVATE ..)
+
 # Each contract violation must reach the terminate handler even with NDEBUG.
 add_executable(fsm_contract fsm/contract.cpp fsm/handlers.cpp)
 target_compile_definitions(fsm_contract PRIVATE NDEBUG)
